@@ -8,7 +8,7 @@ from aiogram.types import (
     ReplyKeyboardMarkup, KeyboardButton,
     BufferedInputFile
 )
-from rembg import remove
+from rembg import remove, new_session
 from PIL import Image
 
 # ---------- Конфигурация ----------
@@ -37,14 +37,14 @@ main_kb = ReplyKeyboardMarkup(
 async def cmd_start(message: types.Message):
     await message.answer(
         "👋 Привет! Я бот CardMaster.\n\n"
-        "Я помогу тебе обработать фото для маркетплейсов: убрать фон, добавить текст.\n\n"
+        "Я помогу тебе обработать фото для маркетплейсов: убрать фон.\n\n"
         "👇 Нажми кнопку ниже, чтобы отправить фото:",
         reply_markup=main_kb,
     )
 
 @dp.message(F.text == "📸 Загрузить фото")
 async def ask_photo(message: types.Message):
-    await message.answer("Пожалуйста, отправь мне фото товара (как картинку, не файлом).")
+    await message.answer("Пожалуйста, отправь мне фото товара.")
 
 @dp.message(F.text == "ℹ️ Помощь")
 async def help_cmd(message: types.Message):
@@ -52,19 +52,21 @@ async def help_cmd(message: types.Message):
 
 @dp.message(F.photo)
 async def handle_photo(message: types.Message):
-    wait_msg = await message.answer("⏳ Обрабатываю фото, подождите 5–10 секунд...")
+    wait_msg = await message.answer("⏳ Обрабатываю фото, подождите...")
 
     try:
         # 1. Скачиваем фото в память
-        photo = message.photo[-1]  # Берем максимальное качество
+        photo = message.photo[-1]
         file_info = await bot.get_file(photo.file_id)
         file_bytes = await bot.download_file(file_info.file_path)
         
-        # 2. Открываем изображение через Pillow
+        # 2. Открываем и УМЕНЬШАЕМ разрешение (для экономии памяти)
         input_image = Image.open(io.BytesIO(file_bytes.read()))
+        input_image.thumbnail((1024, 1024)) # Уменьшаем до 1024px
 
-        # 3. Удаляем фон с помощью rembg
-        output_image = remove(input_image)
+        # 3. Используем самую ЛЕГКУЮ модель (silueta) через новую сессию
+        session = new_session("silueta")
+        output_image = remove(input_image, session=session)
 
         # 4. Накладываем белый фон
         white_bg = Image.new("RGB", output_image.size, (255, 255, 255))
@@ -73,9 +75,9 @@ async def handle_photo(message: types.Message):
         else:
             white_bg.paste(output_image, (0, 0))
 
-        # 5. Сохраняем результат в байты
+        # 5. Сохраняем результат
         output_bytes = io.BytesIO()
-        white_bg.save(output_bytes, format="JPEG", quality=95)
+        white_bg.save(output_bytes, format="JPEG", quality=90)
         output_bytes.seek(0)
 
         # 6. Отправляем пользователю
