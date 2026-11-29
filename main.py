@@ -29,10 +29,10 @@ logger = logging.getLogger("card-bot")
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
-# 1. ЗАЩИТА CPU: Ограничиваем одновременную работу rembg до 2 потоков
+# Защита CPU от одновременной работы rembg
 CPU_SEMAPHORE = asyncio.Semaphore(2)
 
-# 2. ХРАНЕНИЕ: Теперь здесь только file_id, чтобы не переполнять память
+# Хранилище состояний (только file_id)
 user_states = {}
 
 # ---------- БД ----------
@@ -74,7 +74,6 @@ def get_user(user_id: int, ref_id: int = 0) -> tuple[tuple[int, int], str]:
             if give_bonus:
                 conn.execute("UPDATE users SET balance = balance + 1, last_bonus_time = ? WHERE user_id = ?", (now_str, user_id))
                 conn.commit()
-                # 3. UX: Возвращаем флаг бонуса, чтобы бот написал пользователю
                 return (row[0] + 1, 1), "daily_bonus"
             return (row[0], 0), "existing"
 
@@ -139,14 +138,13 @@ size_kb = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text="Большой", callback_data="size_large")]
 ])
 
-# 4. ЦЕНЫ: Обновлены тарифы
 buy_menu_kb = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text="30 обработок (250 ⭐)", callback_data="buy_30")],
     [InlineKeyboardButton(text="100 обработок (750 ⭐)", callback_data="buy_100")],
     [InlineKeyboardButton(text="500 обработок (2900 ⭐)", callback_data="buy_500")]
 ])
 
-# 5. ОЧИСТКА: Удаление зависших сессий
+# ---------- Очистка зависших состояний ----------
 async def cleanup_states():
     while True:
         await asyncio.sleep(3600)
@@ -164,7 +162,6 @@ async def cmd_start(message: types.Message):
         await message.answer("⛔ Вы заблокированы."); return
 
     bonus_text = ""
-    # 3. UX: Теперь показываем, что бонус начислен
     if status == "daily_bonus": bonus_text = "\n\n🎁 *Ежедневный бонус:* +1 обработка!"
     elif status == "new" and ref_id: bonus_text = "\n\n🤝 *Вы пришли по ссылке друга!*"
 
@@ -199,7 +196,6 @@ async def handle_photo(message: types.Message):
     if status == "banned": await message.answer("⛔ Вы заблокированы."); return
 
     photo = message.photo[-1]
-    # 2. ПАМЯТЬ: Сохраняем только file_id, а не объект PIL
     user_states[user_id] = {
         "state": "waiting_action", 
         "file_id": photo.file_id,
@@ -207,7 +203,6 @@ async def handle_photo(message: types.Message):
     }
     await message.answer_photo(photo=photo.file_id, caption="📸 Фото получено! Что с ним сделать?", reply_markup=photo_actions_kb)
 
-# Вспомогательная функция для скачивания фото
 async def download_image(file_id: str) -> Image.Image:
     file_info = await bot.get_file(file_id)
     file_bytes = await bot.download_file(file_info.file_path)
@@ -228,7 +223,6 @@ async def action_remove_bg(callback: types.CallbackQuery):
         input_image = await download_image(state["file_id"])
         input_image.thumbnail((1200, 1200)) 
         
-        # 1. ЗАЩИТА: Semaphore для rembg
         async with CPU_SEMAPHORE:
             session = new_session("silueta")
             output_image = remove(input_image, session=session)
@@ -259,7 +253,19 @@ async def action_resize(callback: types.CallbackQuery):
     await callback.message.edit_caption("⏳ Изменяю размер...")
     try:
         input_image = await download_image(state["file_id"])
-        final_image = ImageOps.fit(input_image, (900, 1200), method=Image.Resampling.LANCZOS)
+        
+        # ИСПРАВЛЕНИЕ: Создаем белый холст и вписываем фото, НЕ обрезая его
+        final_image = Image.new("RGB", (900, 1200), (255, 255, 255))
+        img_copy = input_image.copy()
+        img_copy.thumbnail((900, 1200), Image.Resampling.LANCZOS)
+        x = (900 - img_copy.width) // 2
+        y = (1200 - img_copy.height) // 2
+        
+        if img_copy.mode == 'RGBA':
+            final_image.paste(img_copy, (x, y), mask=img_copy.split()[3])
+        else:
+            final_image.paste(img_copy, (x, y))
+
         output_bytes = io.BytesIO()
         final_image.save(output_bytes, format="JPEG", quality=95)
         output_bytes.seek(0)
@@ -334,16 +340,37 @@ async def process_size_choice(callback: types.CallbackQuery):
         img = image.copy()
         draw = ImageDraw.Draw(img)
         font_path = os.path.join(os.path.dirname(__file__), "ofont.ru_Roboto.ttf")
-        try: font = ImageFont.truetype(font_path, font_size)
-        except IOError: font = ImageFont.load_default()
-            
-        try:
-            left, top, right, bottom = draw.textbbox((0, 0), text_to_add, font=font)
-            text_width = right - left; text_height = bottom - top
-        except AttributeError:
-            text_width, text_height = draw.textsize(text_to_add, font=font)
         
+        try: 
+            font = ImageFont.truetype(font_path, font_size)
+        except IOError: 
+            font = ImageFont.load_default()
+
         img_width, img_height = img.size
+        
+        # --- ИСПРАВЛЕНИЕ: Безопасная зона и проверка ширины/высоты ---
+        padding_x = int(img_width * 0.05)
+        padding_y = int(img_height * 0.05)
+        max_width = img_width - (padding_x * 2)
+        max_height = img_height - (padding_y * 2)
+
+        while True:
+            try:
+                left, top, right, bottom = draw.textbbox((0, 0), text_to_add, font=font)
+                text_width = right - left
+                text_height = bottom - top
+            except AttributeError:
+                text_width, text_height = draw.textsize(text_to_add, font=font)
+            
+            if (text_width > max_width or text_height > max_height) and font_size > 10:
+                font_size -= 5
+                try: 
+                    font = ImageFont.truetype(font_path, font_size)
+                except IOError: 
+                    font = ImageFont.load_default()
+            else:
+                break
+
         x = (img_width - text_width) / 2
         y = (img_height - text_height) / 2
         
@@ -357,14 +384,14 @@ async def process_size_choice(callback: types.CallbackQuery):
         await callback.message.answer_photo(photo=BufferedInputFile(output_bytes.read(), filename="result_text.jpg"), caption="✅ Готово! Текст добавлен.")
         user_states.pop(user_id, None)
     except Exception as e:
-        update_balance(user_id, 1); await callback.message.answer(f"⚠️ Ошибка: {str(e)[:100]}")
+        update_balance(user_id, 1); 
+        await callback.message.answer(f"⚠️ Ошибка: {str(e)[:100]}")
     await callback.answer()
 
-# ---------- ВАША АДМИН-ПАНЕЛЬ (Возвращена в целости) ----------
+# ---------- ВАША АДМИН-ПАНЕЛЬ ----------
 @dp.message(Command("admin"))
 async def admin_panel(message: types.Message):
-    if message.from_user.id != ADMIN_ID:
-        return
+    if message.from_user.id != ADMIN_ID: return
     await message.answer(
         "👑 *Админ-панель*\n\n"
         "/add ID количество — начислить\n"
@@ -506,7 +533,10 @@ async def process_successful_payment(message: types.Message):
 
 @dp.message()
 async def fallback(message: types.Message):
-    await message.answer("Используй меню 👇", reply_markup=main_kb)
+    if message.text and not message.text.startswith("/"):
+        await message.answer("Пожалуйста, используй кнопки меню ниже 👇", reply_markup=main_kb)
+    else:
+        await message.answer("Я умею работать только с картинками. Пожалуйста, отправь фото товара 📸", reply_markup=main_kb)
 
 # ---------- Запуск ----------
 async def main() -> None:
