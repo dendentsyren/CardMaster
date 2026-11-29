@@ -15,7 +15,7 @@ from aiogram.types import (
 )
 from aiogram.exceptions import TelegramBadRequest
 from rembg import remove, new_session
-from PIL import Image, ImageFilter, ImageOps
+from PIL import Image, ImageFilter, ImageOps, ImageDraw, ImageFont
 
 # ---------- Конфигурация ----------
 BOT_TOKEN = os.getenv("BOT_TOKEN")
@@ -78,7 +78,6 @@ def get_user(user_id: int, ref_id: int = 0) -> tuple[tuple[int, int], str]:
             
             return (row[0], 0), "existing"
 
-        # Новый пользователь
         valid_ref = 0
         if ref_id and ref_id != user_id:
             cur = conn.execute("SELECT 1 FROM users WHERE user_id = ?", (ref_id,))
@@ -129,7 +128,7 @@ main_kb = ReplyKeyboardMarkup(
 photo_actions_kb = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text="🖼 Убрать фон", callback_data="action_remove_bg")],
     [InlineKeyboardButton(text="📐 Изменить размер (900x1200)", callback_data="action_resize")],
-    [InlineKeyboardButton(text="✍️ Добавить текст (скоро)", callback_data="action_soon")]
+    [InlineKeyboardButton(text="✍️ Добавить текст", callback_data="action_add_text")]
 ])
 
 buy_menu_kb = InlineKeyboardMarkup(inline_keyboard=[
@@ -323,7 +322,6 @@ async def ask_photo(message: types.Message):
 @dp.message(F.photo)
 async def handle_photo(message: types.Message):
     user_id = message.from_user.id
-    
     (_, _), status = get_user(user_id)
     if status == "banned":
         await message.answer("⛔ Вы заблокированы.")
@@ -346,7 +344,6 @@ async def handle_photo(message: types.Message):
 async def action_remove_bg(callback: types.CallbackQuery):
     user_id = callback.from_user.id
     state = user_states.get(user_id)
-    
     if not state or state.get("state") != "waiting_action":
         await callback.answer("Фото устарело.", show_alert=True); return
         
@@ -389,15 +386,9 @@ async def action_remove_bg(callback: types.CallbackQuery):
 async def action_resize(callback: types.CallbackQuery):
     user_id = callback.from_user.id
     state = user_states.get(user_id)
-    
     if not state or state.get("state") != "waiting_action":
         await callback.answer("Фото устарело.", show_alert=True); return
         
-    ref_paid_to = check_and_pay_referral(user_id)
-    if ref_paid_to:
-        try: await bot.send_message(ref_paid_to, "🤝 Твой друг сделал обработку! Тебе +3 обработки.", parse_mode="Markdown")
-        except: pass
-
     if not try_consume(user_id):
         await callback.message.edit_caption("❌ У тебя закончились обработки.")
         return
@@ -417,9 +408,61 @@ async def action_resize(callback: types.CallbackQuery):
         await callback.message.answer(f"⚠️ Ошибка: {str(e)[:100]}")
     await callback.answer()
 
-@dp.callback_query(F.data == "action_soon")
-async def action_soon(callback: types.CallbackQuery):
-    await callback.answer("✍️ Скоро!", show_alert=True)
+# --- ДОБАВЛЕНИЕ ТЕКСТА ---
+@dp.callback_query(F.data == "action_add_text")
+async def action_add_text(callback: types.CallbackQuery):
+    user_id = callback.from_user.id
+    state = user_states.get(user_id)
+    if not state or state.get("state") != "waiting_action":
+        await callback.answer("Фото устарело.", show_alert=True); return
+    
+    # Переводим в состояние ожидания текста
+    user_states[user_id] = {"state": "waiting_text", "image": state["image"]}
+    await callback.message.edit_caption("📝 Напиши текст, который нужно добавить на фото (например: «Скидка 20%»).")
+    await callback.answer()
+
+@dp.message(F.text & ~F.text.startswith("/"))
+async def handle_text_input(message: types.Message):
+    user_id = message.from_user.id
+    state = user_states.get(user_id)
+    
+    if isinstance(state, dict) and state.get("state") == "waiting_text":
+        if not try_consume(user_id):
+            await message.answer("❌ Закончились обработки.")
+            user_states.pop(user_id, None)
+            return
+
+        text_to_add = message.text
+        image = state["image"]
+        
+        try:
+            draw = ImageDraw.Draw(image)
+            # Пытаемся загрузить шрифт (DejaVuSans поддерживает кириллицу)
+            try:
+                font = ImageFont.truetype("DejaVuSans-Bold.ttf", 80)
+            except IOError:
+                font = ImageFont.load_default()
+                
+            # Накладываем текст (красный цвет, левый верхний угол)
+            # Координаты (50, 50) можно поменять
+            draw.text((50, 50), text_to_add, fill=(255, 0, 0), font=font)
+            
+            output_bytes = io.BytesIO()
+            image.save(output_bytes, format="JPEG", quality=95)
+            output_bytes.seek(0)
+            
+            await message.answer_photo(
+                photo=BufferedInputFile(output_bytes.read(), filename="result_text.jpg"),
+                caption="✅ Готово! Текст добавлен."
+            )
+            user_states.pop(user_id, None)
+            
+        except Exception as e:
+            update_balance(user_id, 1)
+            await message.answer(f"⚠️ Ошибка: {str(e)[:100]}")
+        return
+
+    await message.answer("Используй меню 👇", reply_markup=main_kb)
 
 @dp.message()
 async def fallback(message: types.Message):
