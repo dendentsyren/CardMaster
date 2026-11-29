@@ -4,14 +4,20 @@ import logging
 import io
 from aiogram import Bot, Dispatcher, F, types
 from aiogram.filters import CommandStart
-from aiogram.types import ReplyKeyboardMarkup, KeyboardButton, BufferedInputFile
+from aiogram.types import (
+    ReplyKeyboardMarkup, KeyboardButton,
+    BufferedInputFile
+)
 from rembg import remove
 from PIL import Image
 
 # ---------- Конфигурация ----------
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+)
 logger = logging.getLogger("card-bot")
 
 bot = Bot(token=BOT_TOKEN)
@@ -50,27 +56,29 @@ async def handle_photo(message: types.Message):
 
     try:
         # 1. Скачиваем фото в память
-        photo = message.photo[-1] # Берем максимальное качество
+        photo = message.photo[-1]  # Берем максимальное качество
         file_info = await bot.get_file(photo.file_id)
         file_bytes = await bot.download_file(file_info.file_path)
+        
+        # 2. Открываем изображение через Pillow
         input_image = Image.open(io.BytesIO(file_bytes.read()))
 
-        # 2. Удаляем фон с помощью rembg
+        # 3. Удаляем фон с помощью rembg
         output_image = remove(input_image)
 
-        # 3. Накладываем белый фон
+        # 4. Накладываем белый фон
         white_bg = Image.new("RGB", output_image.size, (255, 255, 255))
         if output_image.mode == 'RGBA':
             white_bg.paste(output_image, mask=output_image.split()[3])
         else:
             white_bg.paste(output_image, (0, 0))
 
-        # 4. Сохраняем результат
+        # 5. Сохраняем результат в байты
         output_bytes = io.BytesIO()
         white_bg.save(output_bytes, format="JPEG", quality=95)
         output_bytes.seek(0)
 
-        # 5. Отправляем пользователю
+        # 6. Отправляем пользователю
         await wait_msg.delete()
         await message.answer_photo(
             photo=BufferedInputFile(output_bytes.read(), filename="result.jpg"),
