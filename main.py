@@ -60,12 +60,13 @@ async def handle_photo(message: types.Message):
         file_info = await bot.get_file(photo.file_id)
         file_bytes = await bot.download_file(file_info.file_path)
         
-        # 2. Открываем и УМЕНЬШАЕМ разрешение (для экономии памяти)
+        # 2. Открываем и ограничиваем разрешение (чтобы не съесть память)
         input_image = Image.open(io.BytesIO(file_bytes.read()))
-        input_image.thumbnail((1024, 1024)) # Уменьшаем до 1024px
+        # Ограничиваем до 1500px (чтобы сохранить детали волос, но не перегружать сервер)
+        input_image.thumbnail((1500, 1500)) 
 
-        # 3. Используем самую ЛЕГКУЮ модель (silueta) через новую сессию
-        session = new_session("silueta")
+        # 3. Используем более качественную модель (isnet-general-use)
+        session = new_session("isnet-general-use")
         output_image = remove(input_image, session=session)
 
         # 4. Накладываем белый фон
@@ -77,7 +78,7 @@ async def handle_photo(message: types.Message):
 
         # 5. Сохраняем результат
         output_bytes = io.BytesIO()
-        white_bg.save(output_bytes, format="JPEG", quality=90)
+        white_bg.save(output_bytes, format="JPEG", quality=95)
         output_bytes.seek(0)
 
         # 6. Отправляем пользователю
