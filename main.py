@@ -421,11 +421,13 @@ async def action_add_text(callback: types.CallbackQuery):
     await callback.message.edit_caption("📝 Напиши текст, который нужно добавить на фото (например: «Скидка 20%»).")
     await callback.answer()
 
+# --- ОБРАБОТКА ТЕКСТА (ИСПРАВЛЕННЫЙ ОБРАБОТЧИК) ---
 @dp.message(F.text & ~F.text.startswith("/"))
 async def handle_text_input(message: types.Message):
     user_id = message.from_user.id
     state = user_states.get(user_id)
     
+    # Проверяем, ждет ли бот текст для фото
     if isinstance(state, dict) and state.get("state") == "waiting_text":
         if not try_consume(user_id):
             await message.answer("❌ Закончились обработки.")
@@ -444,7 +446,6 @@ async def handle_text_input(message: types.Message):
                 font = ImageFont.load_default()
                 
             # Накладываем текст (красный цвет, левый верхний угол)
-            # Координаты (50, 50) можно поменять
             draw.text((50, 50), text_to_add, fill=(255, 0, 0), font=font)
             
             output_bytes = io.BytesIO()
@@ -462,6 +463,7 @@ async def handle_text_input(message: types.Message):
             await message.answer(f"⚠️ Ошибка: {str(e)[:100]}")
         return
 
+    # Если бот не ждет текст для фото, просто отвечаем на другие сообщения
     await message.answer("Используй меню 👇", reply_markup=main_kb)
 
 @dp.message()
