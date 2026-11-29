@@ -138,11 +138,14 @@ size_kb = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text="Большой", callback_data="size_large")]
 ])
 
+# --- ОБНОВЛЕННОЕ МЕНЮ ПОКУПКИ С КНОПКОЙ ПОПОЛНЕНИЯ ---
 buy_menu_kb = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text="30 обработок (250 ⭐)", callback_data="buy_30")],
     [InlineKeyboardButton(text="100 обработок (750 ⭐)", callback_data="buy_100")],
-    [InlineKeyboardButton(text="500 обработок (2900 ⭐)", callback_data="buy_500")]
+    [InlineKeyboardButton(text="500 обработок (2900 ⭐)", callback_data="buy_500")],
+    [InlineKeyboardButton(text="💳 Купить звезды (если нет на балансе)", url="https://t.me/PremiumBot")]
 ])
+# -----------------------------------------------------
 
 # ---------- Очистка зависших состояний ----------
 async def cleanup_states():
