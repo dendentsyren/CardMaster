@@ -416,18 +416,16 @@ async def action_add_text(callback: types.CallbackQuery):
     if not state or state.get("state") != "waiting_action":
         await callback.answer("Фото устарело.", show_alert=True); return
     
-    # Переводим в состояние ожидания текста
     user_states[user_id] = {"state": "waiting_text", "image": state["image"]}
     await callback.message.edit_caption("📝 Напиши текст, который нужно добавить на фото (например: «Скидка 20%»).")
     await callback.answer()
 
-# --- ОБРАБОТКА ТЕКСТА (ИСПРАВЛЕННЫЙ ОБРАБОТЧИК) ---
+# --- ОБРАБОТКА ТЕКСТА (НОВАЯ ВЕРСИЯ) ---
 @dp.message(F.text & ~F.text.startswith("/"))
 async def handle_text_input(message: types.Message):
     user_id = message.from_user.id
     state = user_states.get(user_id)
     
-    # Проверяем, ждет ли бот текст для фото
     if isinstance(state, dict) and state.get("state") == "waiting_text":
         if not try_consume(user_id):
             await message.answer("❌ Закончились обработки.")
@@ -438,18 +436,37 @@ async def handle_text_input(message: types.Message):
         image = state["image"]
         
         try:
-            draw = ImageDraw.Draw(image)
-            # Пытаемся загрузить шрифт (DejaVuSans поддерживает кириллицу)
+            # Создаем копию изображения, чтобы не портить оригинал
+            img = image.copy()
+            draw = ImageDraw.Draw(img)
+            
+            # Пытаемся загрузить ваш шрифт. Если его нет - берем стандартный.
             try:
-                font = ImageFont.truetype("DejaVuSans-Bold.ttf", 80)
+                # Укажите точное имя файла, которое вы загрузили на Bothost
+                font = ImageFont.truetype("ofont.ru_Roboto.ttf", 80) 
             except IOError:
+                logger.warning("Шрифт не найден, используется стандартный.")
                 font = ImageFont.load_default()
                 
-            # Накладываем текст (красный цвет, левый верхний угол)
-            draw.text((50, 50), text_to_add, fill=(255, 0, 0), font=font)
+            # Вычисляем позицию для центрирования текста
+            # Получаем размеры текста (работает в новых версиях Pillow)
+            try:
+                left, top, right, bottom = draw.textbbox((0, 0), text_to_add, font=font)
+                text_width = right - left
+                text_height = bottom - top
+            except AttributeError:
+                # Для старых версий Pillow
+                text_width, text_height = draw.textsize(text_to_add, font=font)
+            
+            img_width, img_height = img.size
+            x = (img_width - text_width) / 2
+            y = (img_height - text_height) / 2
+            
+            # Накладываем текст (красный цвет, по центру)
+            draw.text((x, y), text_to_add, fill=(255, 0, 0), font=font)
             
             output_bytes = io.BytesIO()
-            image.save(output_bytes, format="JPEG", quality=95)
+            img.save(output_bytes, format="JPEG", quality=95)
             output_bytes.seek(0)
             
             await message.answer_photo(
@@ -463,7 +480,6 @@ async def handle_text_input(message: types.Message):
             await message.answer(f"⚠️ Ошибка: {str(e)[:100]}")
         return
 
-    # Если бот не ждет текст для фото, просто отвечаем на другие сообщения
     await message.answer("Используй меню 👇", reply_markup=main_kb)
 
 @dp.message()
