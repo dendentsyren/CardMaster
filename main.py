@@ -9,7 +9,7 @@ from aiogram.types import (
     BufferedInputFile
 )
 from rembg import remove, new_session
-from PIL import Image
+from PIL import Image, ImageFilter
 
 # ---------- Конфигурация ----------
 BOT_TOKEN = os.getenv("BOT_TOKEN")
@@ -60,28 +60,34 @@ async def handle_photo(message: types.Message):
         file_info = await bot.get_file(photo.file_id)
         file_bytes = await bot.download_file(file_info.file_path)
         
-        # 2. Открываем и ограничиваем разрешение (чтобы не съесть память)
+        # 2. Открываем и УМЕНЬШАЕМ разрешение (для экономии памяти)
         input_image = Image.open(io.BytesIO(file_bytes.read()))
-        # Ограничиваем до 1500px (чтобы сохранить детали волос, но не перегружать сервер)
-        input_image.thumbnail((1500, 1500)) 
+        input_image.thumbnail((1200, 1200)) 
 
-        # 3. Используем более качественную модель (isnet-general-use)
-        session = new_session("isnet-general-use")
+        # 3. Используем легкую модель (silueta)
+        session = new_session("silueta")
         output_image = remove(input_image, session=session)
 
-        # 4. Накладываем белый фон
+        # 4. Сглаживаем края (убираем ореолы на волосах)
+        if output_image.mode == 'RGBA':
+            # Берем альфа-канал (маску) и применяем к нему размытие
+            alpha = output_image.split()[3]
+            alpha = alpha.filter(ImageFilter.GaussianBlur(radius=1)) # Сглаживание
+            output_image.putalpha(alpha)
+
+        # 5. Накладываем белый фон
         white_bg = Image.new("RGB", output_image.size, (255, 255, 255))
         if output_image.mode == 'RGBA':
             white_bg.paste(output_image, mask=output_image.split()[3])
         else:
             white_bg.paste(output_image, (0, 0))
 
-        # 5. Сохраняем результат
+        # 6. Сохраняем результат
         output_bytes = io.BytesIO()
         white_bg.save(output_bytes, format="JPEG", quality=95)
         output_bytes.seek(0)
 
-        # 6. Отправляем пользователю
+        # 7. Отправляем пользователю
         await wait_msg.delete()
         await message.answer_photo(
             photo=BufferedInputFile(output_bytes.read(), filename="result.jpg"),
