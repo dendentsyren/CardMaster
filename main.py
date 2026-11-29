@@ -1,9 +1,12 @@
 import os
 import asyncio
 import logging
+import io
 from aiogram import Bot, Dispatcher, F, types
 from aiogram.filters import CommandStart
-from aiogram.types import ReplyKeyboardMarkup, KeyboardButton
+from aiogram.types import ReplyKeyboardMarkup, KeyboardButton, BufferedInputFile
+from rembg import remove
+from PIL import Image
 
 # ---------- Конфигурация ----------
 BOT_TOKEN = os.getenv("BOT_TOKEN")
@@ -39,16 +42,49 @@ async def ask_photo(message: types.Message):
 
 @dp.message(F.text == "ℹ️ Помощь")
 async def help_cmd(message: types.Message):
-    await message.answer("Это бот CardMaster. Я умею обрабатывать фото. Скоро я научусь убирать фон и добавлять текст. Следи за обновлениями!")
+    await message.answer("Это бот CardMaster. Отправь мне фото, и я уберу с него фон, сделав его белым.")
 
-# Пока просто принимаем фото и отвечаем, что получили (проверка связи)
 @dp.message(F.photo)
 async def handle_photo(message: types.Message):
-    await message.answer("✅ Фото получено! Скоро я научусь его обрабатывать. Пока это тестовый режим.")
+    wait_msg = await message.answer("⏳ Обрабатываю фото, подождите 5–10 секунд...")
+
+    try:
+        # 1. Скачиваем фото в память
+        photo = message.photo[-1] # Берем максимальное качество
+        file_info = await bot.get_file(photo.file_id)
+        file_bytes = await bot.download_file(file_info.file_path)
+        input_image = Image.open(io.BytesIO(file_bytes.read()))
+
+        # 2. Удаляем фон с помощью rembg
+        output_image = remove(input_image)
+
+        # 3. Накладываем белый фон
+        white_bg = Image.new("RGB", output_image.size, (255, 255, 255))
+        if output_image.mode == 'RGBA':
+            white_bg.paste(output_image, mask=output_image.split()[3])
+        else:
+            white_bg.paste(output_image, (0, 0))
+
+        # 4. Сохраняем результат
+        output_bytes = io.BytesIO()
+        white_bg.save(output_bytes, format="JPEG", quality=95)
+        output_bytes.seek(0)
+
+        # 5. Отправляем пользователю
+        await wait_msg.delete()
+        await message.answer_photo(
+            photo=BufferedInputFile(output_bytes.read(), filename="result.jpg"),
+            caption="✅ Готово! Фон удален.",
+        )
+
+    except Exception as e:
+        logger.error(f"Ошибка обработки фото: {e}")
+        await wait_msg.delete()
+        await message.answer(f"⚠️ Ошибка: {str(e)[:200]}")
 
 @dp.message()
 async def fallback(message: types.Message):
-    await message.answer("Пожалуйста, используй кнопки в меню ниже 👇", reply_markup=main_kb)
+    await message.answer("Пожалуйста, отправь фото или выбери режим в меню 👇", reply_markup=main_kb)
 
 # ---------- Запуск ----------
 async def main() -> None:
