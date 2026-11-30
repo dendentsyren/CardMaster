@@ -138,14 +138,12 @@ size_kb = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text="Большой", callback_data="size_large")]
 ])
 
-# --- ОБНОВЛЕННОЕ МЕНЮ ПОКУПКИ С КНОПКОЙ ПОПОЛНЕНИЯ ---
 buy_menu_kb = InlineKeyboardMarkup(inline_keyboard=[
-    [InlineKeyboardButton(text="30 обработок (250 ⭐)", callback_data="buy_30")],
-    [InlineKeyboardButton(text="100 обработок (750 ⭐)", callback_data="buy_100")],
-    [InlineKeyboardButton(text="500 обработок (2900 ⭐)", callback_data="buy_500")],
+    [InlineKeyboardButton(text="30 обработок (250 ⭐) ~530 ₽", callback_data="buy_30")],
+    [InlineKeyboardButton(text="100 обработок (750 ⭐) ~1600 ₽", callback_data="buy_100")],
+    [InlineKeyboardButton(text="500 обработок (3000 ⭐) ~6300 ₽", callback_data="buy_500")],
     [InlineKeyboardButton(text="💳 Купить звезды (если нет на балансе)", url="https://t.me/PremiumBot")]
 ])
-# -----------------------------------------------------
 
 # ---------- Очистка зависших состояний ----------
 async def cleanup_states():
@@ -257,7 +255,7 @@ async def action_resize(callback: types.CallbackQuery):
     try:
         input_image = await download_image(state["file_id"])
         
-        # ИСПРАВЛЕНИЕ: Создаем белый холст и вписываем фото, НЕ обрезая его
+        # Создаем белый холст и вписываем фото, НЕ обрезая его
         final_image = Image.new("RGB", (900, 1200), (255, 255, 255))
         img_copy = input_image.copy()
         img_copy.thumbnail((900, 1200), Image.Resampling.LANCZOS)
@@ -351,7 +349,6 @@ async def process_size_choice(callback: types.CallbackQuery):
 
         img_width, img_height = img.size
         
-        # --- ИСПРАВЛЕНИЕ: Безопасная зона и проверка ширины/высоты ---
         padding_x = int(img_width * 0.05)
         padding_y = int(img_height * 0.05)
         max_width = img_width - (padding_x * 2)
@@ -510,7 +507,7 @@ async def process_buy(callback: types.CallbackQuery):
     payload = callback.data
     if payload == "buy_30": title = "Пакет 30 обработок"; amount = 250
     elif payload == "buy_100": title = "Пакет 100 обработок"; amount = 750
-    elif payload == "buy_500": title = "Пакет 500 обработок"; amount = 2900
+    elif payload == "buy_500": title = "Пакет 500 обработок"; amount = 3000
     else: await callback.answer("Неизвестный тариф.", show_alert=True); return
 
     await bot.send_invoice(
@@ -525,14 +522,47 @@ async def process_buy(callback: types.CallbackQuery):
 async def process_pre_checkout_query(pre_checkout_query: PreCheckoutQuery):
     await bot.answer_pre_checkout_query(pre_checkout_query.id, ok=True)
 
+# ---------- УВЕДОМЛЕНИЕ ОБ ОПЛАТЕ (Взято из вашего второго бота) ----------
 @dp.message(F.successful_payment)
 async def process_successful_payment(message: types.Message):
     payload = message.successful_payment.invoice_payload
     user_id = message.from_user.id
+    username = message.from_user.username or "без_юзернейма"
+    first_name = message.from_user.first_name or "Пользователь"
     
-    if payload == "buy_30": update_balance(user_id, 30); await message.answer("✅ Оплата прошла! Начислено 30 обработок.")
-    elif payload == "buy_100": update_balance(user_id, 100); await message.answer("✅ Оплата прошла! Начислено 100 обработок.")
-    elif payload == "buy_500": update_balance(user_id, 500); await message.answer("✅ Оплата прошла! Начислено 500 обработок.")
+    # Определяем, что купили
+    if payload == "buy_30":
+        update_balance(user_id, 30)
+        item = "Пакет 30 обработок"
+        stars = 250
+    elif payload == "buy_100":
+        update_balance(user_id, 100)
+        item = "Пакет 100 обработок"
+        stars = 750
+    elif payload == "buy_500":
+        update_balance(user_id, 500)
+        item = "Пакет 500 обработок"
+        stars = 3000
+    else:
+        return
+
+    # Сообщение пользователю
+    await message.answer(f"✅ Успешная оплата! Начислено: {item}.")
+
+    # Уведомление админу
+    if ADMIN_ID != 0:
+        try:
+            await bot.send_message(
+                ADMIN_ID,
+                f"💰 **НОВАЯ ОПЛАТА!**\n\n"
+                f"👤 Пользователь: {first_name} (@{username})\n"
+                f"🆔 ID: `{user_id}`\n"
+                f"📦 Товар: {item}\n"
+                f"⭐ Сумма: {stars} звезд",
+                parse_mode="Markdown"
+            )
+        except Exception:
+            pass
 
 @dp.message()
 async def fallback(message: types.Message):
