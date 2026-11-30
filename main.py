@@ -243,7 +243,6 @@ async def action_remove_bg(callback: types.CallbackQuery):
         if output_image.mode == 'RGBA': final_image.paste(output_image, mask=output_image.split()[3])
         else: final_image.paste(output_image, (0, 0))
         
-        # УЛУЧШЕНИЕ: Авто-свет и резкость
         enhancer = ImageEnhance.Brightness(final_image)
         final_image = enhancer.enhance(1.05) 
         enhancer = ImageEnhance.Contrast(final_image)
@@ -396,6 +395,9 @@ async def process_size_choice(callback: types.CallbackQuery):
         image = await download_image(state["file_id"])
         img = image.copy()
         
+        # --- ИСПРАВЛЕНИЕ: Добавлена строка draw ---
+        draw = ImageDraw.Draw(img) 
+        
         font_path = os.path.join(os.path.dirname(__file__), "ofont.ru_Roboto.ttf")
         
         try: 
@@ -430,12 +432,12 @@ async def process_size_choice(callback: types.CallbackQuery):
         x = (img_width - text_width) / 2
         y = (img_height - text_height) / 2
         
-        # УЛУЧШЕНИЕ: Рисуем полупрозрачную плашку под текст
+        # Рисуем полупрозрачную плашку под текст
         overlay = Image.new('RGBA', img.size, (255, 255, 255, 0))
         draw_overlay = ImageDraw.Draw(overlay)
         
-        padding_box = int(font_size * 0.2) # Отступ вокруг текста
-        bg_color = (0, 0, 0, 150) # Черный цвет с прозрачностью
+        padding_box = int(font_size * 0.2)
+        bg_color = (0, 0, 0, 150) 
         
         box_x0 = x - padding_box
         box_y0 = y - padding_box
@@ -444,11 +446,9 @@ async def process_size_choice(callback: types.CallbackQuery):
         
         draw_overlay.rounded_rectangle([box_x0, box_y0, box_x1, box_y1], radius=int(font_size*0.2), fill=bg_color)
         
-        # Склеиваем слои
         img = Image.alpha_composite(img.convert('RGBA'), overlay).convert('RGB')
-        draw = ImageDraw.Draw(img) # Пересоздаем draw для нового изображения
+        draw = ImageDraw.Draw(img) 
 
-        # Рисуем сам текст
         draw.text((x, y), text_to_add, fill=fill_color, font=font, stroke_width=0)
         
         output_bytes = io.BytesIO()
