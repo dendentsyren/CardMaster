@@ -225,8 +225,13 @@ async def action_remove_bg(callback: types.CallbackQuery):
     user_id = callback.from_user.id
     msg_id = callback.message.message_id
     state = user_states.get(user_id, {}).get(msg_id)
+    
+    # ИСПРАВЛЕНИЕ: Проверяем, не обрабатывается ли фото уже
     if not state or state.get("state") != "waiting_action": 
-        await callback.answer("Это фото уже обработано или устарело.", show_alert=True); return
+        await callback.answer("Это фото уже обработано или в процессе.", show_alert=True); return
+    
+    # ИСПРАВЛЕНИЕ: Сразу меняем статус, чтобы нельзя было нажать дважды
+    state["state"] = "processing"
     
     ref_paid_to = check_and_pay_referral(user_id)
     if ref_paid_to:
@@ -234,11 +239,9 @@ async def action_remove_bg(callback: types.CallbackQuery):
         except: pass
 
     if not try_consume(user_id): 
+        state["state"] = "waiting_action" # Возвращаем, если нет баланса
         await callback.message.edit_caption("❌ У тебя закончились обработки."); return
     
-    if CPU_SEMAPHORE.locked():
-        await callback.answer("⏳ Очередь загружена. Пожалуйста, подождите 5-10 секунд...", show_alert=True)
-        
     await callback.message.edit_caption("⏳ Убираю фон и улучшаю качество...")
     
     try:
@@ -272,7 +275,9 @@ async def action_remove_bg(callback: types.CallbackQuery):
         await callback.message.answer_photo(photo=BufferedInputFile(output_bytes.read(), filename="result_bg.jpg"), caption="✅ Готово! Фон удален, качество улучшено.")
         del user_states[user_id][msg_id]
     except Exception as e:
-        update_balance(user_id, 1); await callback.message.answer(f"⚠️ Ошибка: {str(e)[:100]}")
+        update_balance(user_id, 1); 
+        state["state"] = "waiting_action" # Возвращаем в случае ошибки
+        await callback.message.answer(f"⚠️ Ошибка: {str(e)[:100]}")
     await callback.answer()
 
 @dp.callback_query(F.data == "action_resize")
@@ -449,7 +454,7 @@ async def process_size_choice(callback: types.CallbackQuery):
         update_balance(user_id, 1); await callback.message.answer(f"⚠️ Ошибка: {str(e)[:100]}")
     await callback.answer()
 
-# ---------- АДМИН-ПАНЕЛЬ (Полностью на месте) ----------
+# ---------- АДМИН-ПАНЕЛЬ ----------
 @dp.message(Command("admin"))
 async def admin_panel(message: types.Message):
     if message.from_user.id != ADMIN_ID: return
@@ -560,7 +565,7 @@ async def admin_broadcast(message: types.Message):
         except: pass
     await message.answer(f"✅ Рассылка завершена. Успешно: {success}/{len(users)}")
 
-# ---------- ОПЛАТА STARS (Полностью на месте) ----------
+# ---------- ОПЛАТА STARS ----------
 @dp.callback_query(F.data.startswith("buy_"))
 async def process_buy(callback: types.CallbackQuery):
     payload = callback.data
