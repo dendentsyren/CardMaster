@@ -29,10 +29,8 @@ logger = logging.getLogger("card-bot")
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
-# Защита CPU от одновременной работы rembg (максимум 2 фото разом)
+# Защита CPU
 CPU_SEMAPHORE = asyncio.Semaphore(2)
-
-# Хранилище состояний: {user_id: {message_id: {"file_id": "...", "state": "..."}}}
 user_states = {}
 
 # ---------- БД ----------
@@ -157,7 +155,6 @@ async def cleanup_states():
     while True:
         await asyncio.sleep(3600)
         now = time.time()
-        # Удаляем все фото, которые старше 1 часа
         for uid in list(user_states.keys()):
             for mid in list(user_states[uid].keys()):
                 if now - user_states[uid][mid].get("timestamp", 0) > 3600:
@@ -165,7 +162,7 @@ async def cleanup_states():
             if not user_states[uid]:
                 del user_states[uid]
 
-# ---------- Хендлеры ----------
+# ---------- ХЕНДЛЕРЫ КОМАНД И КНОПОК ----------
 @dp.message(CommandStart())
 async def cmd_start(message: types.Message):
     args = message.text.split(maxsplit=1)
@@ -211,7 +208,6 @@ async def handle_photo(message: types.Message):
     photo = message.photo[-1]
     msg = await message.answer_photo(photo=photo.file_id, caption="📸 Фото получено! Что с ним сделать?", reply_markup=photo_actions_kb)
     
-    # Сохраняем состояние привязывая его к message_id сообщения с кнопками
     if user_id not in user_states: user_states[user_id] = {}
     user_states[user_id][msg.message_id] = {
         "state": "waiting_action", 
@@ -228,8 +224,6 @@ async def download_image(file_id: str) -> Image.Image:
 async def action_remove_bg(callback: types.CallbackQuery):
     user_id = callback.from_user.id
     msg_id = callback.message.message_id
-    
-    # Ищем состояние по message_id
     state = user_states.get(user_id, {}).get(msg_id)
     if not state or state.get("state") != "waiting_action": 
         await callback.answer("Это фото уже обработано или устарело.", show_alert=True); return
@@ -278,8 +272,7 @@ async def action_remove_bg(callback: types.CallbackQuery):
         await callback.message.answer_photo(photo=BufferedInputFile(output_bytes.read(), filename="result_bg.jpg"), caption="✅ Готово! Фон удален, качество улучшено.")
         del user_states[user_id][msg_id]
     except Exception as e:
-        update_balance(user_id, 1); 
-        await callback.message.answer(f"⚠️ Ошибка: {str(e)[:100]}")
+        update_balance(user_id, 1); await callback.message.answer(f"⚠️ Ошибка: {str(e)[:100]}")
     await callback.answer()
 
 @dp.callback_query(F.data == "action_resize")
@@ -287,7 +280,6 @@ async def action_resize(callback: types.CallbackQuery):
     user_id = callback.from_user.id
     msg_id = callback.message.message_id
     state = user_states.get(user_id, {}).get(msg_id)
-    
     if not state or state.get("state") != "waiting_action": 
         await callback.answer("Это фото уже обработано или устарело.", show_alert=True); return
     
@@ -300,20 +292,10 @@ async def action_resize(callback: types.CallbackQuery):
 @dp.callback_query(F.data.startswith("format_"))
 async def process_format_choice(callback: types.CallbackQuery):
     user_id = callback.from_user.id
-    # В данном случае callback.message - это сообщение, которое мы отредактировали (format_kb)
-    # Но file_id у нас привязан к предыдущему сообщению, поэтому нам нужно найти его.
-    # Проще всего - хранить file_id в самом callback_data или искать по user_id.
-    # Для простоты будем брать первый попавшийся waiting_action (так как пользователь обычно работает с одним фото).
-    
     state_msg_id = None
     for mid, st in user_states.get(user_id, {}).items():
-        if st.get("state") == "waiting_action":
-            state_msg_id = mid
-            break
-            
-    if not state_msg_id:
-        await callback.answer("Фото устарело.", show_alert=True); return
-        
+        if st.get("state") == "waiting_action": state_msg_id = mid; break
+    if not state_msg_id: await callback.answer("Фото устарело.", show_alert=True); return
     state = user_states[user_id][state_msg_id]
 
     if callback.data == "format_900x1200": target_size = (900, 1200)
@@ -321,32 +303,22 @@ async def process_format_choice(callback: types.CallbackQuery):
     elif callback.data == "format_1200x1600": target_size = (1200, 1600)
     else: await callback.answer("Неизвестный формат.", show_alert=True); return
 
-    if not try_consume(user_id): 
-        await callback.message.edit_text("❌ У тебя закончились обработки."); return
+    if not try_consume(user_id): await callback.message.edit_text("❌ У тебя закончились обработки."); return
     
-    try:
-        await callback.message.edit_text(f"⏳ Изменяю размер до {target_size[0]}x{target_size[1]}...")
-    except TelegramBadRequest:
-        await callback.message.edit_caption(f"⏳ Изменяю размер до {target_size[0]}x{target_size[1]}...")
+    try: await callback.message.edit_text(f"⏳ Изменяю размер до {target_size[0]}x{target_size[1]}...")
+    except TelegramBadRequest: await callback.message.edit_caption(f"⏳ Изменяю размер до {target_size[0]}x{target_size[1]}...")
     
     try:
         input_image = await download_image(state["file_id"])
-        
         bg = input_image.copy()
         bg = ImageOps.fit(bg, target_size, Image.Resampling.LANCZOS)
         bg = bg.filter(ImageFilter.GaussianBlur(radius=20))
-        
         img_copy = input_image.copy()
         img_copy.thumbnail(target_size, Image.Resampling.LANCZOS)
-        
         x = (target_size[0] - img_copy.width) // 2
         y = (target_size[1] - img_copy.height) // 2
-        
-        if img_copy.mode == 'RGBA':
-            bg.paste(img_copy, (x, y), mask=img_copy.split()[3])
-        else:
-            bg.paste(img_copy, (x, y))
-            
+        if img_copy.mode == 'RGBA': bg.paste(img_copy, (x, y), mask=img_copy.split()[3])
+        else: bg.paste(img_copy, (x, y))
         final_image = bg
 
         output_bytes = io.BytesIO()
@@ -354,23 +326,16 @@ async def process_format_choice(callback: types.CallbackQuery):
         output_bytes.seek(0)
         
         await callback.message.delete()
-        await callback.message.answer_photo(
-            photo=BufferedInputFile(output_bytes.read(), filename="result_resize.jpg"), 
-            caption=f"✅ Готово! Размер {target_size[0]}x{target_size[1]}."
-        )
+        await callback.message.answer_photo(photo=BufferedInputFile(output_bytes.read(), filename="result_resize.jpg"), caption=f"✅ Готово! Размер {target_size[0]}x{target_size[1]}.")
         del user_states[user_id][state_msg_id]
     except Exception as e:
-        update_balance(user_id, 1); 
-        await callback.message.answer(f"⚠️ Ошибка: {str(e)[:100]}")
+        update_balance(user_id, 1); await callback.message.answer(f"⚠️ Ошибка: {str(e)[:100]}")
     await callback.answer()
 
 @dp.callback_query(F.data == "back_to_actions")
 async def back_to_actions(callback: types.CallbackQuery):
-    user_id = callback.from_user.id
-    try:
-        await callback.message.edit_caption("📸 Фото получено! Что с ним сделать?", reply_markup=photo_actions_kb)
-    except TelegramBadRequest:
-        await callback.message.edit_text("📸 Фото получено! Что с ним сделать?", reply_markup=photo_actions_kb)
+    try: await callback.message.edit_caption("📸 Фото получено! Что с ним сделать?", reply_markup=photo_actions_kb)
+    except TelegramBadRequest: await callback.message.edit_text("📸 Фото получено! Что с ним сделать?", reply_markup=photo_actions_kb)
     await callback.answer()
 
 @dp.callback_query(F.data == "action_add_text")
@@ -378,9 +343,7 @@ async def action_add_text(callback: types.CallbackQuery):
     user_id = callback.from_user.id
     msg_id = callback.message.message_id
     state = user_states.get(user_id, {}).get(msg_id)
-    if not state or state.get("state") != "waiting_action": 
-        await callback.answer("Фото устарело.", show_alert=True); return
-        
+    if not state or state.get("state") != "waiting_action": await callback.answer("Фото устарело.", show_alert=True); return
     user_states[user_id][msg_id]["state"] = "waiting_text"
     await callback.message.edit_caption("✍️ Режим добавления текста включен.")
     await callback.message.answer("📝 Напиши текст, который нужно добавить на фото (например: «Скидка 20%»).")
@@ -389,35 +352,23 @@ async def action_add_text(callback: types.CallbackQuery):
 @dp.message(F.text & ~F.text.startswith("/"))
 async def handle_text_input(message: types.Message):
     user_id = message.from_user.id
-    
-    # Ищем фото в состоянии waiting_text
     state_msg_id = None
     for mid, st in user_states.get(user_id, {}).items():
-        if st.get("state") == "waiting_text":
-            state_msg_id = mid
-            break
-            
+        if st.get("state") == "waiting_text": state_msg_id = mid; break
     if state_msg_id:
         user_states[user_id][state_msg_id]["state"] = "waiting_color"
         user_states[user_id][state_msg_id]["text"] = message.text
         await message.answer(f"Текст «{message.text}» принят. Каким цветом его написать?", reply_markup=color_kb)
         return
-
     await message.answer("Используй меню 👇", reply_markup=main_kb)
 
 @dp.callback_query(F.data.startswith("color_"))
 async def process_color_choice(callback: types.CallbackQuery):
     user_id = callback.from_user.id
-    
     state_msg_id = None
     for mid, st in user_states.get(user_id, {}).items():
-        if st.get("state") == "waiting_color":
-            state_msg_id = mid
-            break
-            
-    if not state_msg_id:
-        await callback.answer("Ошибка. Начни заново.", show_alert=True); return
-        
+        if st.get("state") == "waiting_color": state_msg_id = mid; break
+    if not state_msg_id: await callback.answer("Ошибка. Начни заново.", show_alert=True); return
     user_states[user_id][state_msg_id]["state"] = "waiting_size"
     user_states[user_id][state_msg_id]["color"] = callback.data
     await callback.message.edit_text("Выбери размер шрифта:", reply_markup=size_kb)
@@ -426,16 +377,10 @@ async def process_color_choice(callback: types.CallbackQuery):
 @dp.callback_query(F.data.startswith("size_"))
 async def process_size_choice(callback: types.CallbackQuery):
     user_id = callback.from_user.id
-    
     state_msg_id = None
     for mid, st in user_states.get(user_id, {}).items():
-        if st.get("state") == "waiting_size":
-            state_msg_id = mid
-            break
-            
-    if not state_msg_id:
-        await callback.answer("Ошибка. Начни заново.", show_alert=True); return
-        
+        if st.get("state") == "waiting_size": state_msg_id = mid; break
+    if not state_msg_id: await callback.answer("Ошибка. Начни заново.", show_alert=True); return
     state = user_states[user_id][state_msg_id]
 
     color_data = state["color"]
@@ -452,27 +397,17 @@ async def process_size_choice(callback: types.CallbackQuery):
     elif size_data == "size_large": font_size = 180
 
     text_to_add = state["text"]
-    
-    if not try_consume(user_id):
-        await callback.message.edit_text("❌ Закончились обработки.")
-        del user_states[user_id][state_msg_id]
-        return
+    if not try_consume(user_id): await callback.message.edit_text("❌ Закончились обработки."); return
 
     try:
         image = await download_image(state["file_id"])
         img = image.copy()
-        
         draw = ImageDraw.Draw(img) 
-        
         font_path = os.path.join(os.path.dirname(__file__), "ofont.ru_Roboto.ttf")
-        
-        try: 
-            font = ImageFont.truetype(font_path, font_size)
-        except IOError: 
-            font = ImageFont.load_default()
+        try: font = ImageFont.truetype(font_path, font_size)
+        except IOError: font = ImageFont.load_default()
 
         img_width, img_height = img.size
-        
         padding_x = int(img_width * 0.05)
         padding_y = int(img_height * 0.05)
         max_width = img_width - (padding_x * 2)
@@ -481,36 +416,23 @@ async def process_size_choice(callback: types.CallbackQuery):
         while True:
             try:
                 left, top, right, bottom = draw.textbbox((0, 0), text_to_add, font=font)
-                text_width = right - left
-                text_height = bottom - top
+                text_width = right - left; text_height = bottom - top
             except AttributeError:
                 text_width, text_height = draw.textsize(text_to_add, font=font)
-            
             if (text_width > max_width or text_height > max_height) and font_size > 10:
                 font_size -= 5
-                try: 
-                    font = ImageFont.truetype(font_path, font_size)
-                except IOError: 
-                    font = ImageFont.load_default()
-            else:
-                break
+                try: font = ImageFont.truetype(font_path, font_size)
+                except IOError: font = ImageFont.load_default()
+            else: break
 
         x = (img_width - text_width) / 2
         y = (img_height - text_height) / 2
         
         overlay = Image.new('RGBA', img.size, (255, 255, 255, 0))
         draw_overlay = ImageDraw.Draw(overlay)
-        
         padding_box = int(font_size * 0.2)
         bg_color = (0, 0, 0, 150) 
-        
-        box_x0 = x - padding_box
-        box_y0 = y - padding_box
-        box_x1 = x + text_width + padding_box
-        box_y1 = y + text_height + padding_box
-        
-        draw_overlay.rounded_rectangle([box_x0, box_y0, box_x1, box_y1], radius=int(font_size*0.2), fill=bg_color)
-        
+        draw_overlay.rounded_rectangle([x - padding_box, y - padding_box, x + text_width + padding_box, y + text_height + padding_box], radius=int(font_size*0.2), fill=bg_color)
         img = Image.alpha_composite(img.convert('RGBA'), overlay).convert('RGB')
         draw = ImageDraw.Draw(img) 
 
@@ -524,17 +446,158 @@ async def process_size_choice(callback: types.CallbackQuery):
         await callback.message.answer_photo(photo=BufferedInputFile(output_bytes.read(), filename="result_text.jpg"), caption="✅ Готово! Текст с плашкой добавлен.")
         del user_states[user_id][state_msg_id]
     except Exception as e:
-        update_balance(user_id, 1); 
-        await callback.message.answer(f"⚠️ Ошибка: {str(e)[:100]}")
+        update_balance(user_id, 1); await callback.message.answer(f"⚠️ Ошибка: {str(e)[:100]}")
     await callback.answer()
 
-# ---------- ВАША АДМИН-ПАНЕЛЬ ----------
-# ... (тут идет код админки без изменений, я его не трогаю, чтобы не раздувать сообщение, он такой же как в прошлом файле) ...
-# Пожалуйста, вставьте сюда ваши функции admin_panel, admin_add, admin_take, admin_ban, admin_unban, admin_info, admin_top, admin_broadcast из предыдущего кода.
+# ---------- АДМИН-ПАНЕЛЬ (Полностью на месте) ----------
+@dp.message(Command("admin"))
+async def admin_panel(message: types.Message):
+    if message.from_user.id != ADMIN_ID: return
+    await message.answer(
+        "👑 *Админ-панель*\n\n"
+        "/add ID количество — начислить\n"
+        "/take ID количество — забрать\n"
+        "/info ID — инфо\n"
+        "/ban ID — бан\n"
+        "/unban ID — разбан\n"
+        "/top — топ по балансу\n"
+        "/broadcast Текст — рассылка",
+        parse_mode="Markdown"
+    )
 
-# ---------- ОПЛАТА STARS ----------
-# ... (тут идет код оплаты без изменений, он такой же как в прошлом файле) ...
-# Пожалуйста, вставьте сюда ваши функции process_buy, process_pre_checkout_query, process_successful_payment из предыдущего кода.
+@dp.message(Command("add"))
+async def admin_add(message: types.Message):
+    if message.from_user.id != ADMIN_ID: return
+    try:
+        parts = message.text.split()
+        target_id = int(parts[1])
+        amount = int(parts[2])
+        update_balance(target_id, amount)
+        await message.answer(f"✅ Начислено {amount} обработок пользователю {target_id}.")
+        try: await bot.send_message(target_id, f"🎁 Админ начислил тебе *+{amount}* обработок!", parse_mode="Markdown")
+        except: pass
+    except:
+        await message.answer("❌ Формат: /add ID количество")
+
+@dp.message(Command("take"))
+async def admin_take(message: types.Message):
+    if message.from_user.id != ADMIN_ID: return
+    try:
+        parts = message.text.split()
+        target_id = int(parts[1])
+        amount = int(parts[2])
+        update_balance(target_id, -amount)
+        await message.answer(f"✅ Забрано {amount} обработок у {target_id}.")
+    except:
+        await message.answer("❌ Формат: /take ID количество")
+
+@dp.message(Command("ban"))
+async def admin_ban(message: types.Message):
+    if message.from_user.id != ADMIN_ID: return
+    try:
+        target_id = int(message.text.split()[1])
+        with closing(get_conn()) as conn:
+            conn.execute("UPDATE users SET is_banned = 1 WHERE user_id = ?", (target_id,))
+            conn.commit()
+        await message.answer(f"⛔ Пользователь {target_id} забанен.")
+    except:
+        await message.answer("❌ Формат: /ban ID")
+
+@dp.message(Command("unban"))
+async def admin_unban(message: types.Message):
+    if message.from_user.id != ADMIN_ID: return
+    try:
+        target_id = int(message.text.split()[1])
+        with closing(get_conn()) as conn:
+            conn.execute("UPDATE users SET is_banned = 0 WHERE user_id = ?", (target_id,))
+            conn.commit()
+        await message.answer(f"✅ Пользователь {target_id} разбанен.")
+    except:
+        await message.answer("❌ Формат: /unban ID")
+
+@dp.message(Command("info"))
+async def admin_info(message: types.Message):
+    if message.from_user.id != ADMIN_ID: return
+    try:
+        target_id = int(message.text.split()[1])
+        with closing(get_conn()) as conn:
+            cur = conn.execute("SELECT balance, is_banned FROM users WHERE user_id = ?", (target_id,))
+            row = cur.fetchone()
+        if row:
+            await message.answer(f"👤 ID: `{target_id}`\n💰 Баланс: {row[0]}\n🚫 Бан: {'Да' if row[1] else 'Нет'}", parse_mode="Markdown")
+        else:
+            await message.answer("Пользователь не найден.")
+    except:
+        await message.answer("❌ Формат: /info ID")
+
+@dp.message(Command("top"))
+async def admin_top(message: types.Message):
+    if message.from_user.id != ADMIN_ID: return
+    with closing(get_conn()) as conn:
+        cur = conn.execute("SELECT user_id, balance FROM users ORDER BY balance DESC LIMIT 10")
+        rows = cur.fetchall()
+    if not rows: return await message.answer("База пуста.")
+    text = "🏆 *Топ-10 по балансу:*\n\n"
+    for i, (uid, bal) in enumerate(rows, 1):
+        text += f"{i}. `{uid}` — {bal} шт.\n"
+    await message.answer(text, parse_mode="Markdown")
+
+@dp.message(Command("broadcast"))
+async def admin_broadcast(message: types.Message):
+    if message.from_user.id != ADMIN_ID: return
+    text = message.text.replace("/broadcast ", "").strip()
+    if not text: return await message.answer("❌ Введите текст после команды.")
+    with closing(get_conn()) as conn:
+        cur = conn.execute("SELECT user_id FROM users")
+        users = cur.fetchall()
+    success = 0
+    await message.answer(f"⏳ Начинаю рассылку для {len(users)} пользователей...")
+    for (uid,) in users:
+        try:
+            await bot.send_message(uid, text)
+            success += 1
+            await asyncio.sleep(0.05)
+        except: pass
+    await message.answer(f"✅ Рассылка завершена. Успешно: {success}/{len(users)}")
+
+# ---------- ОПЛАТА STARS (Полностью на месте) ----------
+@dp.callback_query(F.data.startswith("buy_"))
+async def process_buy(callback: types.CallbackQuery):
+    payload = callback.data
+    if payload == "buy_30": title = "Пакет 30 обработок"; amount = 250
+    elif payload == "buy_100": title = "Пакет 100 обработок"; amount = 750
+    elif payload == "buy_500": title = "Пакет 500 обработок"; amount = 3000
+    else: await callback.answer("Неизвестный тариф.", show_alert=True); return
+
+    await bot.send_invoice(
+        chat_id=callback.from_user.id,
+        title=title, description=f"Оплата пакета на {title.split()[1]} обработок",
+        payload=payload, provider_token="", currency="XTR",
+        prices=[LabeledPrice(label=title, amount=amount)], start_parameter="create_invoice"
+    )
+    await callback.answer()
+
+@dp.pre_checkout_query()
+async def process_pre_checkout_query(pre_checkout_query: PreCheckoutQuery):
+    await bot.answer_pre_checkout_query(pre_checkout_query.id, ok=True)
+
+@dp.message(F.successful_payment)
+async def process_successful_payment(message: types.Message):
+    payload = message.successful_payment.invoice_payload
+    user_id = message.from_user.id
+    username = message.from_user.username or "без_юзернейма"
+    first_name = message.from_user.first_name or "Пользователь"
+    
+    if payload == "buy_30": update_balance(user_id, 30); item = "Пакет 30 обработок"; stars = 250
+    elif payload == "buy_100": update_balance(user_id, 100); item = "Пакет 100 обработок"; stars = 750
+    elif payload == "buy_500": update_balance(user_id, 500); item = "Пакет 500 обработок"; stars = 3000
+    else: return
+
+    await message.answer(f"✅ Успешная оплата! Начислено: {item}.")
+    if ADMIN_ID != 0:
+        try:
+            await bot.send_message(ADMIN_ID, f"💰 **НОВАЯ ОПЛАТА!**\n\n👤 Пользователь: {first_name} (@{username})\n🆔 ID: `{user_id}`\n📦 Товар: {item}\n⭐ Сумма: {stars} звезд", parse_mode="Markdown")
+        except Exception: pass
 
 @dp.message()
 async def fallback(message: types.Message):
