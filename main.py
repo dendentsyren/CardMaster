@@ -16,7 +16,7 @@ from aiogram.types import (
 )
 from aiogram.exceptions import TelegramBadRequest
 from rembg import remove, new_session
-from PIL import Image, ImageFilter, ImageOps, ImageDraw, ImageFont
+from PIL import Image, ImageFilter, ImageOps, ImageDraw, ImageFont, ImageEnhance
 
 # ---------- Конфигурация ----------
 BOT_TOKEN = os.getenv("BOT_TOKEN")
@@ -125,7 +125,6 @@ photo_actions_kb = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text="✍️ Добавить текст", callback_data="action_add_text")]
 ])
 
-# Новая клавиатура для выбора формата
 format_kb = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text="WB / Ozon (900x1200)", callback_data="format_900x1200")],
     [InlineKeyboardButton(text="Квадрат (1000x1000)", callback_data="format_1000x1000")],
@@ -227,13 +226,12 @@ async def action_remove_bg(callback: types.CallbackQuery):
         try: await bot.send_message(ref_paid_to, "🤝 Твой друг сделал обработку! Тебе +3 обработки.", parse_mode="Markdown")
         except: pass
     if not try_consume(user_id): await callback.message.edit_caption("❌ У тебя закончились обработки."); return
-    await callback.message.edit_caption("⏳ Убираю фон...")
+    await callback.message.edit_caption("⏳ Убираю фон и улучшаю качество...")
     try:
         input_image = await download_image(state["file_id"])
         input_image.thumbnail((1200, 1200)) 
         
         async with CPU_SEMAPHORE:
-            # ИЗМЕНЕНИЕ: Более качественная модель
             session = new_session("isnet-general-use")
             output_image = remove(input_image, session=session)
             
@@ -244,11 +242,20 @@ async def action_remove_bg(callback: types.CallbackQuery):
         final_image = Image.new("RGB", output_image.size, (255, 255, 255))
         if output_image.mode == 'RGBA': final_image.paste(output_image, mask=output_image.split()[3])
         else: final_image.paste(output_image, (0, 0))
+        
+        # УЛУЧШЕНИЕ: Авто-свет и резкость
+        enhancer = ImageEnhance.Brightness(final_image)
+        final_image = enhancer.enhance(1.05) 
+        enhancer = ImageEnhance.Contrast(final_image)
+        final_image = enhancer.enhance(1.05) 
+        enhancer = ImageEnhance.Sharpness(final_image)
+        final_image = enhancer.enhance(1.2) 
+        
         output_bytes = io.BytesIO()
         final_image.save(output_bytes, format="JPEG", quality=95)
         output_bytes.seek(0)
         await callback.message.delete()
-        await callback.message.answer_photo(photo=BufferedInputFile(output_bytes.read(), filename="result_bg.jpg"), caption="✅ Готово! Фон удален.")
+        await callback.message.answer_photo(photo=BufferedInputFile(output_bytes.read(), filename="result_bg.jpg"), caption="✅ Готово! Фон удален, качество улучшено.")
         user_states.pop(user_id, None)
     except Exception as e:
         update_balance(user_id, 1); await callback.message.answer(f"⚠️ Ошибка: {str(e)[:100]}")
@@ -259,18 +266,19 @@ async def action_resize(callback: types.CallbackQuery):
     user_id = callback.from_user.id
     state = user_states.get(user_id)
     if not state or state.get("state") != "waiting_action": await callback.answer("Фото устарело.", show_alert=True); return
-    # Показываем меню выбора формата, баланс НЕ списываем
-    await callback.message.edit_caption("📐 Выбери нужный формат для фото:", reply_markup=format_kb)
+    
+    try:
+        await callback.message.edit_caption("📐 Выбери нужный формат для фото:", reply_markup=format_kb)
+    except TelegramBadRequest:
+        await callback.message.edit_text("📐 Выбери нужный формат для фото:", reply_markup=format_kb)
     await callback.answer()
 
-# НОВЫЙ ХЕНДЛЕР: Обработка выбранного формата
 @dp.callback_query(F.data.startswith("format_"))
 async def process_format_choice(callback: types.CallbackQuery):
     user_id = callback.from_user.id
     state = user_states.get(user_id)
     if not state or state.get("state") != "waiting_action": await callback.answer("Фото устарело.", show_alert=True); return
 
-    # Определяем размер
     if callback.data == "format_900x1200": target_size = (900, 1200)
     elif callback.data == "format_1000x1000": target_size = (1000, 1000)
     elif callback.data == "format_1200x1600": target_size = (1200, 1600)
@@ -279,19 +287,18 @@ async def process_format_choice(callback: types.CallbackQuery):
     if not try_consume(user_id): 
         await callback.message.edit_text("❌ У тебя закончились обработки."); return
     
-    await callback.message.edit_text(f"⏳ Изменяю размер до {target_size[0]}x{target_size[1]}...")
+    try:
+        await callback.message.edit_text(f"⏳ Изменяю размер до {target_size[0]}x{target_size[1]}...")
+    except TelegramBadRequest:
+        await callback.message.edit_caption(f"⏳ Изменяю размер до {target_size[0]}x{target_size[1]}...")
     
     try:
         input_image = await download_image(state["file_id"])
         
-        # Создаем белый холст нужного размера
         final_image = Image.new("RGB", target_size, (255, 255, 255))
         img_copy = input_image.copy()
-        
-        # Вписываем фото в холст, сохраняя пропорции
         img_copy.thumbnail(target_size, Image.Resampling.LANCZOS)
         
-        # Центрируем
         x = (target_size[0] - img_copy.width) // 2
         y = (target_size[1] - img_copy.height) // 2
         
@@ -320,7 +327,10 @@ async def back_to_actions(callback: types.CallbackQuery):
     user_id = callback.from_user.id
     state = user_states.get(user_id)
     if not state: await callback.answer("Фото устарело.", show_alert=True); return
-    await callback.message.edit_caption("📸 Фото получено! Что с ним сделать?", reply_markup=photo_actions_kb)
+    try:
+        await callback.message.edit_caption("📸 Фото получено! Что с ним сделать?", reply_markup=photo_actions_kb)
+    except TelegramBadRequest:
+        await callback.message.edit_text("📸 Фото получено! Что с ним сделать?", reply_markup=photo_actions_kb)
     await callback.answer()
 
 @dp.callback_query(F.data == "action_add_text")
@@ -385,7 +395,7 @@ async def process_size_choice(callback: types.CallbackQuery):
     try:
         image = await download_image(state["file_id"])
         img = image.copy()
-        draw = ImageDraw.Draw(img)
+        
         font_path = os.path.join(os.path.dirname(__file__), "ofont.ru_Roboto.ttf")
         
         try: 
@@ -420,14 +430,33 @@ async def process_size_choice(callback: types.CallbackQuery):
         x = (img_width - text_width) / 2
         y = (img_height - text_height) / 2
         
-        draw.text((x, y), text_to_add, fill=fill_color, font=font, stroke_width=4, stroke_fill=(0, 0, 0))
+        # УЛУЧШЕНИЕ: Рисуем полупрозрачную плашку под текст
+        overlay = Image.new('RGBA', img.size, (255, 255, 255, 0))
+        draw_overlay = ImageDraw.Draw(overlay)
+        
+        padding_box = int(font_size * 0.2) # Отступ вокруг текста
+        bg_color = (0, 0, 0, 150) # Черный цвет с прозрачностью
+        
+        box_x0 = x - padding_box
+        box_y0 = y - padding_box
+        box_x1 = x + text_width + padding_box
+        box_y1 = y + text_height + padding_box
+        
+        draw_overlay.rounded_rectangle([box_x0, box_y0, box_x1, box_y1], radius=int(font_size*0.2), fill=bg_color)
+        
+        # Склеиваем слои
+        img = Image.alpha_composite(img.convert('RGBA'), overlay).convert('RGB')
+        draw = ImageDraw.Draw(img) # Пересоздаем draw для нового изображения
+
+        # Рисуем сам текст
+        draw.text((x, y), text_to_add, fill=fill_color, font=font, stroke_width=0)
         
         output_bytes = io.BytesIO()
         img.save(output_bytes, format="JPEG", quality=95)
         output_bytes.seek(0)
         
         await callback.message.delete()
-        await callback.message.answer_photo(photo=BufferedInputFile(output_bytes.read(), filename="result_text.jpg"), caption="✅ Готово! Текст добавлен.")
+        await callback.message.answer_photo(photo=BufferedInputFile(output_bytes.read(), filename="result_text.jpg"), caption="✅ Готово! Текст с плашкой добавлен.")
         user_states.pop(user_id, None)
     except Exception as e:
         update_balance(user_id, 1); 
@@ -568,7 +597,6 @@ async def process_buy(callback: types.CallbackQuery):
 async def process_pre_checkout_query(pre_checkout_query: PreCheckoutQuery):
     await bot.answer_pre_checkout_query(pre_checkout_query.id, ok=True)
 
-# ---------- УВЕДОМЛЕНИЕ ОБ ОПЛАТЕ ----------
 @dp.message(F.successful_payment)
 async def process_successful_payment(message: types.Message):
     payload = message.successful_payment.invoice_payload
