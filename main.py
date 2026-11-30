@@ -29,7 +29,7 @@ logger = logging.getLogger("card-bot")
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
-# Защита CPU от одновременной работы rembg
+# Защита CPU от одновременной работы rembg (максимум 2 фото разом)
 CPU_SEMAPHORE = asyncio.Semaphore(2)
 
 # Хранилище состояний (только file_id)
@@ -221,12 +221,21 @@ async def action_remove_bg(callback: types.CallbackQuery):
     user_id = callback.from_user.id
     state = user_states.get(user_id)
     if not state or state.get("state") != "waiting_action": await callback.answer("Фото устарело.", show_alert=True); return
+    
     ref_paid_to = check_and_pay_referral(user_id)
     if ref_paid_to:
         try: await bot.send_message(ref_paid_to, "🤝 Твой друг сделал обработку! Тебе +3 обработки.", parse_mode="Markdown")
         except: pass
-    if not try_consume(user_id): await callback.message.edit_caption("❌ У тебя закончились обработки."); return
+
+    if not try_consume(user_id): 
+        await callback.message.edit_caption("❌ У тебя закончились обработки."); return
+    
+    # УМНАЯ ОЧЕРЕДЬ: проверяем, свободен ли сервер
+    if CPU_SEMAPHORE.locked():
+        await callback.message.edit_caption("⏳ Очередь загружена. Пожалуйста, подождите 5-10 секунд...")
+    
     await callback.message.edit_caption("⏳ Убираю фон и улучшаю качество...")
+    
     try:
         input_image = await download_image(state["file_id"])
         input_image.thumbnail((1200, 1200)) 
@@ -253,6 +262,7 @@ async def action_remove_bg(callback: types.CallbackQuery):
         output_bytes = io.BytesIO()
         final_image.save(output_bytes, format="JPEG", quality=95)
         output_bytes.seek(0)
+        
         await callback.message.delete()
         await callback.message.answer_photo(photo=BufferedInputFile(output_bytes.read(), filename="result_bg.jpg"), caption="✅ Готово! Фон удален, качество улучшено.")
         user_states.pop(user_id, None)
@@ -294,7 +304,11 @@ async def process_format_choice(callback: types.CallbackQuery):
     try:
         input_image = await download_image(state["file_id"])
         
-        final_image = Image.new("RGB", target_size, (255, 255, 255))
+        # УЛУЧШЕНИЕ: Размытый фон вместо белых полей
+        bg = input_image.copy()
+        bg = ImageOps.fit(bg, target_size, Image.Resampling.LANCZOS)
+        bg = bg.filter(ImageFilter.GaussianBlur(radius=20))
+        
         img_copy = input_image.copy()
         img_copy.thumbnail(target_size, Image.Resampling.LANCZOS)
         
@@ -302,9 +316,11 @@ async def process_format_choice(callback: types.CallbackQuery):
         y = (target_size[1] - img_copy.height) // 2
         
         if img_copy.mode == 'RGBA':
-            final_image.paste(img_copy, (x, y), mask=img_copy.split()[3])
+            bg.paste(img_copy, (x, y), mask=img_copy.split()[3])
         else:
-            final_image.paste(img_copy, (x, y))
+            bg.paste(img_copy, (x, y))
+            
+        final_image = bg
 
         output_bytes = io.BytesIO()
         final_image.save(output_bytes, format="JPEG", quality=95)
@@ -395,7 +411,6 @@ async def process_size_choice(callback: types.CallbackQuery):
         image = await download_image(state["file_id"])
         img = image.copy()
         
-        # --- ИСПРАВЛЕНИЕ: Добавлена строка draw ---
         draw = ImageDraw.Draw(img) 
         
         font_path = os.path.join(os.path.dirname(__file__), "ofont.ru_Roboto.ttf")
@@ -432,7 +447,6 @@ async def process_size_choice(callback: types.CallbackQuery):
         x = (img_width - text_width) / 2
         y = (img_height - text_height) / 2
         
-        # Рисуем полупрозрачную плашку под текст
         overlay = Image.new('RGBA', img.size, (255, 255, 255, 0))
         draw_overlay = ImageDraw.Draw(overlay)
         
