@@ -121,8 +121,16 @@ main_kb = ReplyKeyboardMarkup(
 
 photo_actions_kb = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text="🖼 Убрать фон", callback_data="action_remove_bg")],
-    [InlineKeyboardButton(text="📐 Изменить размер (900x1200)", callback_data="action_resize")],
+    [InlineKeyboardButton(text="📐 Изменить размер", callback_data="action_resize")],
     [InlineKeyboardButton(text="✍️ Добавить текст", callback_data="action_add_text")]
+])
+
+# Новая клавиатура для выбора формата
+format_kb = InlineKeyboardMarkup(inline_keyboard=[
+    [InlineKeyboardButton(text="WB / Ozon (900x1200)", callback_data="format_900x1200")],
+    [InlineKeyboardButton(text="Квадрат (1000x1000)", callback_data="format_1000x1000")],
+    [InlineKeyboardButton(text="Большой вертикальный (1200x1600)", callback_data="format_1200x1600")],
+    [InlineKeyboardButton(text="⬅️ Назад", callback_data="back_to_actions")]
 ])
 
 color_kb = InlineKeyboardMarkup(inline_keyboard=[
@@ -225,7 +233,8 @@ async def action_remove_bg(callback: types.CallbackQuery):
         input_image.thumbnail((1200, 1200)) 
         
         async with CPU_SEMAPHORE:
-            session = new_session("silueta")
+            # ИЗМЕНЕНИЕ: Более качественная модель
+            session = new_session("isnet-general-use")
             output_image = remove(input_image, session=session)
             
         if output_image.mode == 'RGBA':
@@ -250,17 +259,41 @@ async def action_resize(callback: types.CallbackQuery):
     user_id = callback.from_user.id
     state = user_states.get(user_id)
     if not state or state.get("state") != "waiting_action": await callback.answer("Фото устарело.", show_alert=True); return
-    if not try_consume(user_id): await callback.message.edit_caption("❌ У тебя закончились обработки."); return
-    await callback.message.edit_caption("⏳ Изменяю размер...")
+    # Показываем меню выбора формата, баланс НЕ списываем
+    await callback.message.edit_caption("📐 Выбери нужный формат для фото:", reply_markup=format_kb)
+    await callback.answer()
+
+# НОВЫЙ ХЕНДЛЕР: Обработка выбранного формата
+@dp.callback_query(F.data.startswith("format_"))
+async def process_format_choice(callback: types.CallbackQuery):
+    user_id = callback.from_user.id
+    state = user_states.get(user_id)
+    if not state or state.get("state") != "waiting_action": await callback.answer("Фото устарело.", show_alert=True); return
+
+    # Определяем размер
+    if callback.data == "format_900x1200": target_size = (900, 1200)
+    elif callback.data == "format_1000x1000": target_size = (1000, 1000)
+    elif callback.data == "format_1200x1600": target_size = (1200, 1600)
+    else: await callback.answer("Неизвестный формат.", show_alert=True); return
+
+    if not try_consume(user_id): 
+        await callback.message.edit_text("❌ У тебя закончились обработки."); return
+    
+    await callback.message.edit_text(f"⏳ Изменяю размер до {target_size[0]}x{target_size[1]}...")
+    
     try:
         input_image = await download_image(state["file_id"])
         
-        # Создаем белый холст и вписываем фото, НЕ обрезая его
-        final_image = Image.new("RGB", (900, 1200), (255, 255, 255))
+        # Создаем белый холст нужного размера
+        final_image = Image.new("RGB", target_size, (255, 255, 255))
         img_copy = input_image.copy()
-        img_copy.thumbnail((900, 1200), Image.Resampling.LANCZOS)
-        x = (900 - img_copy.width) // 2
-        y = (1200 - img_copy.height) // 2
+        
+        # Вписываем фото в холст, сохраняя пропорции
+        img_copy.thumbnail(target_size, Image.Resampling.LANCZOS)
+        
+        # Центрируем
+        x = (target_size[0] - img_copy.width) // 2
+        y = (target_size[1] - img_copy.height) // 2
         
         if img_copy.mode == 'RGBA':
             final_image.paste(img_copy, (x, y), mask=img_copy.split()[3])
@@ -270,11 +303,24 @@ async def action_resize(callback: types.CallbackQuery):
         output_bytes = io.BytesIO()
         final_image.save(output_bytes, format="JPEG", quality=95)
         output_bytes.seek(0)
+        
         await callback.message.delete()
-        await callback.message.answer_photo(photo=BufferedInputFile(output_bytes.read(), filename="result_resize.jpg"), caption="✅ Готово! Размер 900x1200.")
+        await callback.message.answer_photo(
+            photo=BufferedInputFile(output_bytes.read(), filename="result_resize.jpg"), 
+            caption=f"✅ Готово! Размер {target_size[0]}x{target_size[1]}."
+        )
         user_states.pop(user_id, None)
     except Exception as e:
-        update_balance(user_id, 1); await callback.message.answer(f"⚠️ Ошибка: {str(e)[:100]}")
+        update_balance(user_id, 1); 
+        await callback.message.answer(f"⚠️ Ошибка: {str(e)[:100]}")
+    await callback.answer()
+
+@dp.callback_query(F.data == "back_to_actions")
+async def back_to_actions(callback: types.CallbackQuery):
+    user_id = callback.from_user.id
+    state = user_states.get(user_id)
+    if not state: await callback.answer("Фото устарело.", show_alert=True); return
+    await callback.message.edit_caption("📸 Фото получено! Что с ним сделать?", reply_markup=photo_actions_kb)
     await callback.answer()
 
 @dp.callback_query(F.data == "action_add_text")
@@ -522,7 +568,7 @@ async def process_buy(callback: types.CallbackQuery):
 async def process_pre_checkout_query(pre_checkout_query: PreCheckoutQuery):
     await bot.answer_pre_checkout_query(pre_checkout_query.id, ok=True)
 
-# ---------- УВЕДОМЛЕНИЕ ОБ ОПЛАТЕ (Взято из вашего второго бота) ----------
+# ---------- УВЕДОМЛЕНИЕ ОБ ОПЛАТЕ ----------
 @dp.message(F.successful_payment)
 async def process_successful_payment(message: types.Message):
     payload = message.successful_payment.invoice_payload
@@ -530,26 +576,16 @@ async def process_successful_payment(message: types.Message):
     username = message.from_user.username or "без_юзернейма"
     first_name = message.from_user.first_name or "Пользователь"
     
-    # Определяем, что купили
     if payload == "buy_30":
-        update_balance(user_id, 30)
-        item = "Пакет 30 обработок"
-        stars = 250
+        update_balance(user_id, 30); item = "Пакет 30 обработок"; stars = 250
     elif payload == "buy_100":
-        update_balance(user_id, 100)
-        item = "Пакет 100 обработок"
-        stars = 750
+        update_balance(user_id, 100); item = "Пакет 100 обработок"; stars = 750
     elif payload == "buy_500":
-        update_balance(user_id, 500)
-        item = "Пакет 500 обработок"
-        stars = 3000
-    else:
-        return
+        update_balance(user_id, 500); item = "Пакет 500 обработок"; stars = 3000
+    else: return
 
-    # Сообщение пользователю
     await message.answer(f"✅ Успешная оплата! Начислено: {item}.")
 
-    # Уведомление админу
     if ADMIN_ID != 0:
         try:
             await bot.send_message(
@@ -561,8 +597,7 @@ async def process_successful_payment(message: types.Message):
                 f"⭐ Сумма: {stars} звезд",
                 parse_mode="Markdown"
             )
-        except Exception:
-            pass
+        except Exception: pass
 
 @dp.message()
 async def fallback(message: types.Message):
