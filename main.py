@@ -137,6 +137,12 @@ color_kb = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text="🟢 Зеленый", callback_data="color_green")]
 ])
 
+place_kb = InlineKeyboardMarkup(inline_keyboard=[
+    [InlineKeyboardButton(text="⬇️ Снизу справа", callback_data="place_br")],
+    [InlineKeyboardButton(text="⬆️ Сверху слева", callback_data="place_tl")],
+    [InlineKeyboardButton(text="🎯 По центру", callback_data="place_center")]
+])
+
 size_kb = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text="Маленький", callback_data="size_small")],
     [InlineKeyboardButton(text="Средний", callback_data="size_medium")],
@@ -226,11 +232,9 @@ async def action_remove_bg(callback: types.CallbackQuery):
     msg_id = callback.message.message_id
     state = user_states.get(user_id, {}).get(msg_id)
     
-    # ИСПРАВЛЕНИЕ: Проверяем, не обрабатывается ли фото уже
     if not state or state.get("state") != "waiting_action": 
         await callback.answer("Это фото уже обработано или в процессе.", show_alert=True); return
     
-    # ИСПРАВЛЕНИЕ: Сразу меняем статус, чтобы нельзя было нажать дважды
     state["state"] = "processing"
     
     ref_paid_to = check_and_pay_referral(user_id)
@@ -239,7 +243,7 @@ async def action_remove_bg(callback: types.CallbackQuery):
         except: pass
 
     if not try_consume(user_id): 
-        state["state"] = "waiting_action" # Возвращаем, если нет баланса
+        state["state"] = "waiting_action"
         await callback.message.edit_caption("❌ У тебя закончились обработки."); return
     
     await callback.message.edit_caption("⏳ Убираю фон и улучшаю качество...")
@@ -276,7 +280,7 @@ async def action_remove_bg(callback: types.CallbackQuery):
         del user_states[user_id][msg_id]
     except Exception as e:
         update_balance(user_id, 1); 
-        state["state"] = "waiting_action" # Возвращаем в случае ошибки
+        state["state"] = "waiting_action"
         await callback.message.answer(f"⚠️ Ошибка: {str(e)[:100]}")
     await callback.answer()
 
@@ -374,8 +378,20 @@ async def process_color_choice(callback: types.CallbackQuery):
     for mid, st in user_states.get(user_id, {}).items():
         if st.get("state") == "waiting_color": state_msg_id = mid; break
     if not state_msg_id: await callback.answer("Ошибка. Начни заново.", show_alert=True); return
-    user_states[user_id][state_msg_id]["state"] = "waiting_size"
+    user_states[user_id][state_msg_id]["state"] = "waiting_place"
     user_states[user_id][state_msg_id]["color"] = callback.data
+    await callback.message.edit_text("📍 Выбери место для текста:", reply_markup=place_kb)
+    await callback.answer()
+
+@dp.callback_query(F.data.startswith("place_"))
+async def process_place_choice(callback: types.CallbackQuery):
+    user_id = callback.from_user.id
+    state_msg_id = None
+    for mid, st in user_states.get(user_id, {}).items():
+        if st.get("state") == "waiting_place": state_msg_id = mid; break
+    if not state_msg_id: await callback.answer("Ошибка. Начни заново.", show_alert=True); return
+    user_states[user_id][state_msg_id]["state"] = "waiting_size"
+    user_states[user_id][state_msg_id]["place"] = callback.data
     await callback.message.edit_text("Выбери размер шрифта:", reply_markup=size_kb)
     await callback.answer()
 
@@ -395,6 +411,14 @@ async def process_size_choice(callback: types.CallbackQuery):
     elif color_data == "color_green": fill_color = (0, 255, 0)
     else: fill_color = (255, 0, 0)
 
+    # Умная плашка: если текст белый - плашка черная, иначе - белая
+    if color_data == "color_white":
+        bg_color = (0, 0, 0, 150)
+    else:
+        bg_color = (255, 255, 255, 150)
+
+    place_data = state["place"]
+    
     size_data = callback.data
     font_size = 80
     if size_data == "size_small": font_size = 60
@@ -430,13 +454,20 @@ async def process_size_choice(callback: types.CallbackQuery):
                 except IOError: font = ImageFont.load_default()
             else: break
 
-        x = (img_width - text_width) / 2
-        y = (img_height - text_height) / 2
+        # Позиционирование в зависимости от выбора
+        if place_data == "place_br": # Снизу справа
+            x = img_width - text_width - padding_x
+            y = img_height - text_height - padding_y
+        elif place_data == "place_tl": # Сверху слева
+            x = padding_x
+            y = padding_y
+        else: # По центру
+            x = (img_width - text_width) / 2
+            y = (img_height - text_height) / 2
         
         overlay = Image.new('RGBA', img.size, (255, 255, 255, 0))
         draw_overlay = ImageDraw.Draw(overlay)
         padding_box = int(font_size * 0.2)
-        bg_color = (0, 0, 0, 150) 
         draw_overlay.rounded_rectangle([x - padding_box, y - padding_box, x + text_width + padding_box, y + text_height + padding_box], radius=int(font_size*0.2), fill=bg_color)
         img = Image.alpha_composite(img.convert('RGBA'), overlay).convert('RGB')
         draw = ImageDraw.Draw(img) 
