@@ -411,15 +411,14 @@ async def process_size_choice(callback: types.CallbackQuery):
     elif color_data == "color_green": fill_color = (0, 255, 0)
     else: fill_color = (255, 0, 0)
 
-    # Умная плашка: если текст белый - плашка черная, иначе - белая
     if color_data == "color_white":
         bg_color = (0, 0, 0, 150)
     else:
         bg_color = (255, 255, 255, 150)
 
     place_data = state["place"]
-    
     size_data = callback.data
+    
     font_size = 80
     if size_data == "size_small": font_size = 60
     elif size_data == "size_medium": font_size = 120
@@ -433,14 +432,16 @@ async def process_size_choice(callback: types.CallbackQuery):
         img = image.copy()
         draw = ImageDraw.Draw(img) 
         font_path = os.path.join(os.path.dirname(__file__), "ofont.ru_Roboto.ttf")
+        
         try: font = ImageFont.truetype(font_path, font_size)
         except IOError: font = ImageFont.load_default()
 
         img_width, img_height = img.size
-        padding_x = int(img_width * 0.05)
-        padding_y = int(img_height * 0.05)
-        max_width = img_width - (padding_x * 2)
-        max_height = img_height - (padding_y * 2)
+        
+        safe_margin_x = int(img_width * 0.1)
+        safe_margin_y = int(img_height * 0.1)
+        max_box_width = img_width - (safe_margin_x * 2)
+        max_box_height = img_height - (safe_margin_y * 2)
 
         while True:
             try:
@@ -448,26 +449,25 @@ async def process_size_choice(callback: types.CallbackQuery):
                 text_width = right - left; text_height = bottom - top
             except AttributeError:
                 text_width, text_height = draw.textsize(text_to_add, font=font)
-            if (text_width > max_width or text_height > max_height) and font_size > 10:
+            
+            padding_box = int(font_size * 0.2)
+            box_width = text_width + (padding_box * 2)
+            box_height = text_height + (padding_box * 2)
+            
+            if (box_width > max_box_width or box_height > max_box_height) and font_size > 10:
                 font_size -= 5
                 try: font = ImageFont.truetype(font_path, font_size)
                 except IOError: font = ImageFont.load_default()
-            else: break
+            else:
+                break
 
-        # --- ИСПРАВЛЕННОЕ ПОЗИЦИОНИРОВАНИЕ ---
-        padding_box = int(font_size * 0.2)
-        box_width = text_width + (padding_box * 2)
-        box_height = text_height + (padding_box * 2)
-        
-        padding_edge = int(img_width * 0.05)
-
-        if place_data == "place_br": # Снизу справа
-            box_x = img_width - box_width - padding_edge
-            box_y = img_height - box_height - padding_edge
-        elif place_data == "place_tl": # Сверху слева
-            box_x = padding_edge
-            box_y = padding_edge
-        else: # По центру
+        if place_data == "place_br":
+            box_x = img_width - box_width - safe_margin_x
+            box_y = img_height - box_height - safe_margin_y
+        elif place_data == "place_tl":
+            box_x = safe_margin_x
+            box_y = safe_margin_y
+        else:
             box_x = (img_width - box_width) / 2
             box_y = (img_height - box_height) / 2
 
@@ -487,8 +487,7 @@ async def process_size_choice(callback: types.CallbackQuery):
         draw = ImageDraw.Draw(img) 
 
         draw.text((x, y), text_to_add, fill=fill_color, font=font, stroke_width=0)
-        # -----------------------------------
-
+        
         output_bytes = io.BytesIO()
         img.save(output_bytes, format="JPEG", quality=95)
         output_bytes.seek(0)
