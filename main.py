@@ -411,6 +411,7 @@ async def process_size_choice(callback: types.CallbackQuery):
     elif color_data == "color_green": fill_color = (0, 255, 0)
     else: fill_color = (255, 0, 0)
 
+    # Умная плашка
     if color_data == "color_white":
         bg_color = (0, 0, 0, 150)
     else:
@@ -438,14 +439,13 @@ async def process_size_choice(callback: types.CallbackQuery):
 
         img_width, img_height = img.size
         
-        # Безопасные отступы
         safe_margin_x = 20
         safe_margin_y = 20
         
         max_box_width = img_width - (safe_margin_x * 2)
         max_box_height = img_height - (safe_margin_y * 2)
 
-        # УМНАЯ ЛОГИКА: Авто-уменьшение шрифта
+        # Авто-уменьшение шрифта
         while True:
             try:
                 left, top, right, bottom = draw.textbbox((0, 0), text_to_add, font=font)
@@ -464,17 +464,14 @@ async def process_size_choice(callback: types.CallbackQuery):
             else:
                 break
 
-        # Проверка: если плашка больше 50% ширины, ставим по центру
-        is_long_text = box_width > (img_width * 0.5)
-
-        if place_data == "place_br" and not is_long_text:
+        # ИСПРАВЛЕНИЕ: Убрали проверку is_long_text. Теперь всегда ставим туда, куда выбрал клиент.
+        if place_data == "place_br":
             box_x = img_width - box_width - safe_margin_x
             box_y = img_height - box_height - safe_margin_y
-        elif place_data == "place_tl" and not is_long_text:
+        elif place_data == "place_tl":
             box_x = safe_margin_x
             box_y = safe_margin_y
         else:
-            # Если текст длинный или выбрано "По центру"
             box_x = (img_width - box_width) / 2
             box_y = (img_height - box_height) / 2
 
