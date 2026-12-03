@@ -454,26 +454,41 @@ async def process_size_choice(callback: types.CallbackQuery):
                 except IOError: font = ImageFont.load_default()
             else: break
 
-        # Позиционирование в зависимости от выбора
+        # --- ИСПРАВЛЕННОЕ ПОЗИЦИОНИРОВАНИЕ ---
+        padding_box = int(font_size * 0.2)
+        box_width = text_width + (padding_box * 2)
+        box_height = text_height + (padding_box * 2)
+        
+        padding_edge = int(img_width * 0.05)
+
         if place_data == "place_br": # Снизу справа
-            x = img_width - text_width - padding_x
-            y = img_height - text_height - padding_y
+            box_x = img_width - box_width - padding_edge
+            box_y = img_height - box_height - padding_edge
         elif place_data == "place_tl": # Сверху слева
-            x = padding_x
-            y = padding_y
+            box_x = padding_edge
+            box_y = padding_edge
         else: # По центру
-            x = (img_width - text_width) / 2
-            y = (img_height - text_height) / 2
+            box_x = (img_width - box_width) / 2
+            box_y = (img_height - box_height) / 2
+
+        x = box_x + padding_box
+        y = box_y + padding_box
         
         overlay = Image.new('RGBA', img.size, (255, 255, 255, 0))
         draw_overlay = ImageDraw.Draw(overlay)
-        padding_box = int(font_size * 0.2)
-        draw_overlay.rounded_rectangle([x - padding_box, y - padding_box, x + text_width + padding_box, y + text_height + padding_box], radius=int(font_size*0.2), fill=bg_color)
+        
+        draw_overlay.rounded_rectangle(
+            [box_x, box_y, box_x + box_width, box_y + box_height], 
+            radius=int(font_size*0.2), 
+            fill=bg_color
+        )
+        
         img = Image.alpha_composite(img.convert('RGBA'), overlay).convert('RGB')
         draw = ImageDraw.Draw(img) 
 
         draw.text((x, y), text_to_add, fill=fill_color, font=font, stroke_width=0)
-        
+        # -----------------------------------
+
         output_bytes = io.BytesIO()
         img.save(output_bytes, format="JPEG", quality=95)
         output_bytes.seek(0)
