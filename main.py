@@ -420,7 +420,6 @@ async def process_size_choice(callback: types.CallbackQuery):
     place_data = state["place"]
     size_data = callback.data
     
-    # ИЗМЕНЕНО: Базовые размеры 40 / 80 / 120
     font_size = 80
     if size_data == "size_small": font_size = 40
     elif size_data == "size_medium": font_size = 80
@@ -440,19 +439,17 @@ async def process_size_choice(callback: types.CallbackQuery):
 
         img_width, img_height = img.size
         
-        # Безопасные отступы
         safe_margin_x = 20
         safe_margin_y = 20
         
-        # Максимальная ширина плашки
+        # ИЗМЕНЕНО: Лимит ширины плашки для углов теперь 90% вместо 60%
         if place_data in ["place_br", "place_tl"]:
-            max_box_width = int(img_width * 0.6) 
+            max_box_width = int(img_width * 0.9) 
         else:
             max_box_width = img_width - (safe_margin_x * 2)
             
         max_box_height = img_height - (safe_margin_y * 2)
 
-        # УМНАЯ ЛОГИКА (ПЕРЕНОС СТРОК)
         words = text_to_add.split()
         lines = []
         
@@ -463,7 +460,6 @@ async def process_size_choice(callback: types.CallbackQuery):
         else:
             lines.append(text_to_add)
 
-        # Авто-уменьшение шрифта (с учетом переноса)
         while True:
             try:
                 max_line_width = 0
@@ -491,7 +487,6 @@ async def process_size_choice(callback: types.CallbackQuery):
             else:
                 break
 
-        # Позиционирование плашки
         if place_data == "place_br":
             box_x = img_width - box_width - safe_margin_x
             box_y = img_height - box_height - safe_margin_y
@@ -514,7 +509,6 @@ async def process_size_choice(callback: types.CallbackQuery):
         img = Image.alpha_composite(img.convert('RGBA'), overlay).convert('RGB')
         draw = ImageDraw.Draw(img) 
 
-        # Рисуем текст построчно
         current_y = box_y + padding_box
         for line in lines:
             try:
@@ -524,7 +518,6 @@ async def process_size_choice(callback: types.CallbackQuery):
             except AttributeError:
                 w, h = draw.textsize(line, font=font)
             
-            # Центрируем каждую строку внутри плашки
             line_x = box_x + (box_width - w) / 2
             draw.text((line_x, current_y), line, fill=fill_color, font=font, stroke_width=0)
             current_y += h + 10
