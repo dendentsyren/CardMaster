@@ -420,10 +420,11 @@ async def process_size_choice(callback: types.CallbackQuery):
     place_data = state["place"]
     size_data = callback.data
     
+    # ИЗМЕНЕНО: Базовые размеры 40 / 80 / 120
     font_size = 80
-    if size_data == "size_small": font_size = 60
-    elif size_data == "size_medium": font_size = 120
-    elif size_data == "size_large": font_size = 180
+    if size_data == "size_small": font_size = 40
+    elif size_data == "size_medium": font_size = 80
+    elif size_data == "size_large": font_size = 120
 
     text_to_add = state["text"]
     if not try_consume(user_id): await callback.message.edit_text("❌ Закончились обработки."); return
@@ -443,7 +444,7 @@ async def process_size_choice(callback: types.CallbackQuery):
         safe_margin_x = 20
         safe_margin_y = 20
         
-        # Максимальная ширина плашки (если угол - 60% ширины, чтобы не растягивалась)
+        # Максимальная ширина плашки
         if place_data in ["place_br", "place_tl"]:
             max_box_width = int(img_width * 0.6) 
         else:
@@ -452,12 +453,10 @@ async def process_size_choice(callback: types.CallbackQuery):
         max_box_height = img_height - (safe_margin_y * 2)
 
         # УМНАЯ ЛОГИКА (ПЕРЕНОС СТРОК)
-        # Если текст не влезает в одну строку, разбиваем его на две части
         words = text_to_add.split()
         lines = []
         
         if len(words) > 2 and place_data in ["place_br", "place_tl"]:
-            # Ищем середину для переноса
             mid = len(words) // 2
             lines.append(" ".join(words[:mid]))
             lines.append(" ".join(words[mid:]))
@@ -467,13 +466,12 @@ async def process_size_choice(callback: types.CallbackQuery):
         # Авто-уменьшение шрифта (с учетом переноса)
         while True:
             try:
-                # Считаем размер самой длинной строки
                 max_line_width = 0
                 total_height = 0
                 for line in lines:
                     left, top, right, bottom = draw.textbbox((0, 0), line, font=font)
                     max_line_width = max(max_line_width, right - left)
-                    total_height += (bottom - top) + 10 # +10 на отступ между строками
+                    total_height += (bottom - top) + 10
             except AttributeError:
                 max_line_width = 0
                 total_height = 0
