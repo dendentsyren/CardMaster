@@ -439,10 +439,11 @@ async def process_size_choice(callback: types.CallbackQuery):
 
         img_width, img_height = img.size
         
-        safe_margin_x = 20
-        safe_margin_y = 20
+        # ИЗМЕНЕНО: Отступы уменьшены до 10
+        safe_margin_x = 10
+        safe_margin_y = 10
         
-        # ИЗМЕНЕНО: Лимит ширины плашки для углов теперь 90% вместо 60%
+        # ИЗМЕНЕНО: Лимит ширины плашки для углов теперь 90%
         if place_data in ["place_br", "place_tl"]:
             max_box_width = int(img_width * 0.9) 
         else:
