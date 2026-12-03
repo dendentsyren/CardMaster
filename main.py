@@ -4,6 +4,7 @@ import logging
 import io
 import sqlite3
 import time
+import re
 from contextlib import closing
 from datetime import datetime, timedelta
 from aiogram import Bot, Dispatcher, F, types
@@ -438,28 +439,52 @@ async def process_size_choice(callback: types.CallbackQuery):
 
         img_width, img_height = img.size
         
+        # Безопасные отступы
         safe_margin_x = 20
         safe_margin_y = 20
         
-        # Если выбран угол, ограничиваем ширину плашки 50% от ширины картинки
+        # Максимальная ширина плашки (если угол - 60% ширины, чтобы не растягивалась)
         if place_data in ["place_br", "place_tl"]:
-            max_box_width = int(img_width * 0.5)
+            max_box_width = int(img_width * 0.6) 
         else:
             max_box_width = img_width - (safe_margin_x * 2)
             
         max_box_height = img_height - (safe_margin_y * 2)
 
-        # Авто-уменьшение шрифта
+        # УМНАЯ ЛОГИКА (ПЕРЕНОС СТРОК)
+        # Если текст не влезает в одну строку, разбиваем его на две части
+        words = text_to_add.split()
+        lines = []
+        
+        if len(words) > 2 and place_data in ["place_br", "place_tl"]:
+            # Ищем середину для переноса
+            mid = len(words) // 2
+            lines.append(" ".join(words[:mid]))
+            lines.append(" ".join(words[mid:]))
+        else:
+            lines.append(text_to_add)
+
+        # Авто-уменьшение шрифта (с учетом переноса)
         while True:
             try:
-                left, top, right, bottom = draw.textbbox((0, 0), text_to_add, font=font)
-                text_width = right - left; text_height = bottom - top
+                # Считаем размер самой длинной строки
+                max_line_width = 0
+                total_height = 0
+                for line in lines:
+                    left, top, right, bottom = draw.textbbox((0, 0), line, font=font)
+                    max_line_width = max(max_line_width, right - left)
+                    total_height += (bottom - top) + 10 # +10 на отступ между строками
             except AttributeError:
-                text_width, text_height = draw.textsize(text_to_add, font=font)
-            
+                max_line_width = 0
+                total_height = 0
+                for line in lines:
+                    w, h = draw.textsize(line, font=font)
+                    max_line_width = max(max_line_width, w)
+                    total_height += h + 10
+
             padding_box = int(font_size * 0.2)
-            box_width = text_width + (padding_box * 2)
-            box_height = text_height + (padding_box * 2)
+            box_width = max_line_width + (padding_box * 2)
+            box_height = total_height + (padding_box * 2)
             
             if (box_width > max_box_width or box_height > max_box_height) and font_size > 10:
                 font_size -= 5
@@ -468,6 +493,7 @@ async def process_size_choice(callback: types.CallbackQuery):
             else:
                 break
 
+        # Позиционирование плашки
         if place_data == "place_br":
             box_x = img_width - box_width - safe_margin_x
             box_y = img_height - box_height - safe_margin_y
@@ -478,9 +504,6 @@ async def process_size_choice(callback: types.CallbackQuery):
             box_x = (img_width - box_width) / 2
             box_y = (img_height - box_height) / 2
 
-        x = box_x + padding_box
-        y = box_y + padding_box
-        
         overlay = Image.new('RGBA', img.size, (255, 255, 255, 0))
         draw_overlay = ImageDraw.Draw(overlay)
         
@@ -493,8 +516,21 @@ async def process_size_choice(callback: types.CallbackQuery):
         img = Image.alpha_composite(img.convert('RGBA'), overlay).convert('RGB')
         draw = ImageDraw.Draw(img) 
 
-        draw.text((x, y), text_to_add, fill=fill_color, font=font, stroke_width=0)
-        
+        # Рисуем текст построчно
+        current_y = box_y + padding_box
+        for line in lines:
+            try:
+                left, top, right, bottom = draw.textbbox((0, 0), line, font=font)
+                w = right - left
+                h = bottom - top
+            except AttributeError:
+                w, h = draw.textsize(line, font=font)
+            
+            # Центрируем каждую строку внутри плашки
+            line_x = box_x + (box_width - w) / 2
+            draw.text((line_x, current_y), line, fill=fill_color, font=font, stroke_width=0)
+            current_y += h + 10
+
         output_bytes = io.BytesIO()
         img.save(output_bytes, format="JPEG", quality=95)
         output_bytes.seek(0)
