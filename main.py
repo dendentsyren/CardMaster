@@ -396,7 +396,7 @@ async def process_place_choice(callback: types.CallbackQuery):
     await callback.message.edit_text("Выбери размер шрифта:", reply_markup=size_kb)
     await callback.answer()
 
-# ИЗМЕНЕНА ТОЛЬКО ЭТА ФУНКЦИЯ
+# ИЗМЕНЕНА ТОЛЬКО ЭТА ФУНКЦИЯ (возвращена ваша логика + увеличены размеры)
 @dp.callback_query(F.data.startswith("size_"))
 async def process_size_choice(callback: types.CallbackQuery):
     user_id = callback.from_user.id
@@ -419,11 +419,11 @@ async def process_size_choice(callback: types.CallbackQuery):
     place_data = state["place"]
     size_data = callback.data
     
-    # УВЕЛИЧИЛИ РАЗМЕРЫ
+    # УВЕЛИЧИЛИ БАЗОВЫЕ РАЗМЕРЫ (было 40, 80, 120)
     font_size = 80
     if size_data == "size_small": font_size = 50
     elif size_data == "size_medium": font_size = 100
-    elif size_data == "size_large": font_size = 160
+    elif size_data == "size_large": font_size = 150
 
     text_to_add = state["text"]
     if not try_consume(user_id): await callback.message.edit_text("❌ Закончились обработки."); return
@@ -449,27 +449,18 @@ async def process_size_choice(callback: types.CallbackQuery):
             
         max_box_height = img_height - (safe_margin_y * 2)
 
-        # УМНЫЙ ПЕРЕНОС СТРОК
+        # ВАША ЛОГИКА ПЕРЕНОСА СТРОК
         words = text_to_add.split()
         lines = []
-        current_line = ""
-        for word in words:
-            test_line = current_line + " " + word if current_line else word
-            try:
-                left, top, right, bottom = draw.textbbox((0, 0), test_line, font=font)
-                w = right - left
-            except AttributeError:
-                w, h = draw.textsize(test_line, font=font)
-                
-            if w > max_box_width and current_line:
-                lines.append(current_line)
-                current_line = word
-            else:
-                current_line = test_line
-        if current_line:
-            lines.append(current_line)
+        
+        if len(words) > 2 and place_data in ["place_br", "place_tl"]:
+            mid = len(words) // 2
+            lines.append(" ".join(words[:mid]))
+            lines.append(" ".join(words[mid:]))
+        else:
+            lines.append(text_to_add)
 
-        # ПОДБОР РАЗМЕРА (уменьшаем только если не влезает по высоте)
+        # ВАШ ЦИКЛ ПОДБОРА РАЗМЕРА
         while True:
             try:
                 max_line_width = 0
@@ -490,7 +481,7 @@ async def process_size_choice(callback: types.CallbackQuery):
             box_width = max_line_width + (padding_box * 2)
             box_height = total_height + (padding_box * 2)
             
-            if box_height > max_box_height and font_size > 20:
+            if (box_width > max_box_width or box_height > max_box_height) and font_size > 10:
                 font_size -= 5
                 try: font = ImageFont.truetype(font_path, font_size)
                 except IOError: font = ImageFont.load_default()
