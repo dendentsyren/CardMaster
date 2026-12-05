@@ -109,6 +109,45 @@ def check_and_pay_referral(user_id: int):
             return ref_id
     return None
 
+# ---------- ВОДЯНОЙ ЗНАК ----------
+def add_watermark(image: Image.Image) -> Image.Image:
+    """Добавляет полупрозрачный водяной знак 'CardMaster' в правый нижний угол."""
+    try:
+        # Создаем копию, чтобы не портить оригинал
+        img = image.copy().convert("RGBA")
+        overlay = Image.new("RGBA", img.size, (255, 255, 255, 0))
+        draw = ImageDraw.Draw(overlay)
+        
+        # Пытаемся загрузить шрифт
+        font_path = os.path.join(os.path.dirname(__file__), "ofont.ru_Roboto.ttf")
+        try:
+            font = ImageFont.truetype(font_path, 40) # Размер водяного знака
+        except IOError:
+            font = ImageFont.load_default()
+        
+        text = "CardMaster"
+        # Получаем размеры текста
+        try:
+            left, top, right, bottom = draw.textbbox((0, 0), text, font=font)
+            text_width = right - left
+            text_height = bottom - top
+        except AttributeError:
+            text_width, text_height = draw.textsize(text, font=font)
+        
+        # Позиция: правый нижний угол с отступом 20
+        x = img.width - text_width - 20
+        y = img.height - text_height - 20
+        
+        # Рисуем текст (белый, прозрачность 150)
+        draw.text((x, y), text, fill=(255, 255, 255, 150), font=font)
+        
+        # Накладываем на картинку
+        result = Image.alpha_composite(img, overlay).convert("RGB")
+        return result
+    except Exception as e:
+        logger.error(f"Ошибка водяного знака: {e}")
+        return image # Если что-то пошло не так, возвращаем оригинал
+
 # ---------- Клавиатуры ----------
 main_kb = ReplyKeyboardMarkup(
     keyboard=[
@@ -177,6 +216,19 @@ async def cmd_start(message: types.Message):
     (balance, bonus), status = get_user(message.from_user.id, ref_id)
     if status == "banned":
         await message.answer("⛔ Вы заблокированы."); return
+
+    # Уведомление админу о новом пользователе
+    if status == "new" and ADMIN_ID != 0:
+        try:
+            await bot.send_message(
+                ADMIN_ID,
+                f"🆕 **Новый пользователь!**\n\n"
+                f"👤 Имя: {message.from_user.first_name}\n"
+                f"🆔 ID: `{message.from_user.id}`\n"
+                f"🔗 Юзернейм: @{message.from_user.username or 'нет'}",
+                parse_mode="Markdown"
+            )
+        except Exception: pass
 
     bonus_text = ""
     if status == "daily_bonus": bonus_text = "\n\n🎁 *Ежедневный бонус:* +1 обработка!"
@@ -272,6 +324,9 @@ async def action_remove_bg(callback: types.CallbackQuery):
         enhancer = ImageEnhance.Sharpness(final_image)
         final_image = enhancer.enhance(1.2) 
         
+        # Добавляем водяной знак
+        final_image = add_watermark(final_image)
+        
         output_bytes = io.BytesIO()
         final_image.save(output_bytes, format="JPEG", quality=95)
         output_bytes.seek(0)
@@ -329,7 +384,9 @@ async def process_format_choice(callback: types.CallbackQuery):
         y = (target_size[1] - img_copy.height) // 2
         if img_copy.mode == 'RGBA': bg.paste(img_copy, (x, y), mask=img_copy.split()[3])
         else: bg.paste(img_copy, (x, y))
-        final_image = bg
+        
+        # Добавляем водяной знак
+        final_image = add_watermark(bg)
 
         output_bytes = io.BytesIO()
         final_image.save(output_bytes, format="JPEG", quality=95)
@@ -356,7 +413,9 @@ async def action_add_text(callback: types.CallbackQuery):
     if not state or state.get("state") != "waiting_action": await callback.answer("Фото устарело.", show_alert=True); return
     user_states[user_id][msg_id]["state"] = "waiting_text"
     await callback.message.edit_caption("✍️ Режим добавления текста включен.")
-    await callback.message.answer("📝 Напиши текст, который нужно добавить на фото (например: «Скидка 20%»).")
+    
+    # ПОДСКАЗКА ДЛЯ ПОЛЬЗОВАТЕЛЯ
+    await callback.message.answer("📝 Напиши текст, который нужно добавить на фото.\n\n💡 *Совет:* используйте короткие фразы (например, «ХИТ», «-50%», «НОВИНКА»), чтобы текст был крупным и хорошо читался.", parse_mode="Markdown")
     await callback.answer()
 
 @dp.message(F.text & ~F.text.startswith("/"))
@@ -439,11 +498,11 @@ async def process_size_choice(callback: types.CallbackQuery):
 
         img_width, img_height = img.size
         
-        # ИЗМЕНЕНО: Отступы уменьшены до 10
+        # Отступы уменьшены до 10
         safe_margin_x = 10
         safe_margin_y = 10
         
-        # ИЗМЕНЕНО: Лимит ширины плашки для углов теперь 90%
+        # Лимит ширины плашки для углов 90%
         if place_data in ["place_br", "place_tl"]:
             max_box_width = int(img_width * 0.9) 
         else:
@@ -522,6 +581,9 @@ async def process_size_choice(callback: types.CallbackQuery):
             line_x = box_x + (box_width - w) / 2
             draw.text((line_x, current_y), line, fill=fill_color, font=font, stroke_width=0)
             current_y += h + 10
+
+        # Добавляем водяной знак
+        img = add_watermark(img)
 
         output_bytes = io.BytesIO()
         img.save(output_bytes, format="JPEG", quality=95)
