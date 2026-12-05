@@ -160,6 +160,13 @@ photo_actions_kb = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text="✍️ Добавить текст", callback_data="action_add_text")]
 ])
 
+# Клавиатура выбора действия для пакета
+batch_action_kb = InlineKeyboardMarkup(inline_keyboard=[
+    [InlineKeyboardButton(text="🖼 Убрать фон (для всех)", callback_data="batch_remove_bg")],
+    [InlineKeyboardButton(text="📐 Изменить размер (для всех)", callback_data="batch_resize")],
+    [InlineKeyboardButton(text="✍️ Добавить текст (для всех)", callback_data="batch_add_text")]
+])
+
 format_kb = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text="WB / Ozon (900x1200)", callback_data="format_900x1200")],
     [InlineKeyboardButton(text="Квадрат (1000x1000)", callback_data="format_1000x1000")],
@@ -259,17 +266,33 @@ async def ask_photo(message: types.Message):
         await message.answer("❌ Закончились обработки. Купи в меню."); return
     await message.answer("Отправь мне фото товара.")
 
-# ПАКЕТНАЯ ОБРАБОТКА
+# --- ПАКЕТНАЯ ОБРАБОТКА С ВЫБОРОМ ДЕЙСТВИЯ ---
 @dp.message(F.text == "📦 Пакетная обработка")
 async def ask_batch_photo(message: types.Message):
     (balance, _), _ = get_user(message.from_user.id)
     if balance <= 0:
         await message.answer("❌ Закончились обработки. Купи в меню."); return
-    await message.answer("Отправь мне альбом с фото (до 10 штук). Я обработаю их все и уберу фон.\n\n*Важно:* отправляйте именно альбомом (выберите сразу несколько фото).", parse_mode="Markdown")
+    await message.answer("Выбери действие для пакета фото:", reply_markup=batch_action_kb)
+
+@dp.callback_query(F.data.startswith("batch_"))
+async def process_batch_action(callback: types.CallbackQuery):
+    user_id = callback.from_user.id
+    action = callback.data.replace("batch_", "")
+    
+    if user_id not in user_states: user_states[user_id] = {}
+    user_states[user_id]["batch_action"] = action
+    
+    await callback.message.edit_text("Отправь мне альбом с фото (до 10 штук). Я обработаю их все.")
+    await callback.answer()
 
 @dp.message(F.media_group_id)
 async def handle_media_group(message: types.Message):
     user_id = message.from_user.id
+    
+    if user_id not in user_states or "batch_action" not in user_states[user_id]:
+        await message.answer("Сначала нажми «📦 Пакетная обработка» и выбери действие.")
+        return
+
     media_group_id = message.media_group_id
     if user_id not in media_groups: media_groups[user_id] = {}
     if media_group_id not in media_groups[user_id]:
@@ -284,6 +307,14 @@ async def process_media_group(user_id: int, media_group_id: str):
     photos = media_groups[user_id][media_group_id]
     del media_groups[user_id][media_group_id]
     if not photos: return
+
+    action = user_states.get(user_id, {}).get("batch_action")
+    if not action: return
+    
+    if action == "add_text":
+        user_states[user_id]["batch_photos"] = photos
+        await bot.send_message(user_id, "📝 Напиши текст, который нужно добавить на все фото.")
+        return
 
     (balance, _), _ = get_user(user_id)
     if balance < len(photos):
@@ -300,16 +331,33 @@ async def process_media_group(user_id: int, media_group_id: str):
             await bot.send_message(user_id, f"⏳ Обрабатываю {i+1} из {len(photos)}...")
             input_image = await download_image(file_id)
             input_image.thumbnail((1200, 1200))
-            async with CPU_SEMAPHORE:
-                session = new_session("isnet-general-use")
-                output_image = remove(input_image, session=session)
-            if output_image.mode == 'RGBA':
-                alpha = output_image.split()[3]
-                alpha = alpha.filter(ImageFilter.GaussianBlur(radius=1))
-                output_image.putalpha(alpha)
-            final_image = Image.new("RGB", output_image.size, (255, 255, 255))
-            if output_image.mode == 'RGBA': final_image.paste(output_image, mask=output_image.split()[3])
-            else: final_image.paste(output_image, (0, 0))
+            
+            if action == "remove_bg":
+                async with CPU_SEMAPHORE:
+                    session = new_session("isnet-general-use")
+                    output_image = remove(input_image, session=session)
+                if output_image.mode == 'RGBA':
+                    alpha = output_image.split()[3]
+                    alpha = alpha.filter(ImageFilter.GaussianBlur(radius=1))
+                    output_image.putalpha(alpha)
+                final_image = Image.new("RGB", output_image.size, (255, 255, 255))
+                if output_image.mode == 'RGBA': final_image.paste(output_image, mask=output_image.split()[3])
+                else: final_image.paste(output_image, (0, 0))
+            elif action == "resize":
+                target_size = (900, 1200)
+                bg = input_image.copy()
+                bg = ImageOps.fit(bg, target_size, Image.Resampling.LANCZOS)
+                bg = bg.filter(ImageFilter.GaussianBlur(radius=20))
+                img_copy = input_image.copy()
+                img_copy.thumbnail(target_size, Image.Resampling.LANCZOS)
+                x = (target_size[0] - img_copy.width) // 2
+                y = (target_size[1] - img_copy.height) // 2
+                if img_copy.mode == 'RGBA': bg.paste(img_copy, (x, y), mask=img_copy.split()[3])
+                else: bg.paste(img_copy, (x, y))
+                final_image = bg
+            else:
+                final_image = input_image
+
             enhancer = ImageEnhance.Brightness(final_image)
             final_image = enhancer.enhance(1.05) 
             enhancer = ImageEnhance.Contrast(final_image)
@@ -317,6 +365,7 @@ async def process_media_group(user_id: int, media_group_id: str):
             enhancer = ImageEnhance.Sharpness(final_image)
             final_image = enhancer.enhance(1.2) 
             final_image = add_watermark(final_image)
+            
             output_bytes = io.BytesIO()
             final_image.save(output_bytes, format="JPEG", quality=95)
             output_bytes.seek(0)
@@ -327,8 +376,10 @@ async def process_media_group(user_id: int, media_group_id: str):
             logger.error(f"Ошибка пакетной обработки: {e}")
             await bot.send_message(user_id, f"⚠️ Ошибка с фото {i+1}: {str(e)[:100]}")
     await bot.send_message(user_id, f"✅ Пакетная обработка завершена! Успешно: {success_count}/{len(photos)}.")
+    user_states[user_id].pop("batch_action", None)
+    user_states[user_id].pop("batch_photos", None)
 
-# ОДИНОЧНАЯ ОБРАБОТКА
+# --- ОДИНОЧНАЯ ОБРАБОТКА ---
 @dp.message(F.photo)
 async def handle_photo(message: types.Message):
     user_id = message.from_user.id
@@ -462,9 +513,21 @@ async def action_add_text(callback: types.CallbackQuery):
 @dp.message(F.text & ~F.text.startswith("/"))
 async def handle_text_input(message: types.Message):
     user_id = message.from_user.id
+    
+    # Пакетный текст
+    if user_id in user_states and "batch_photos" in user_states[user_id]:
+        photos = user_states[user_id]["batch_photos"]
+        text = message.text
+        del user_states[user_id]["batch_photos"]
+        user_states[user_id]["batch_text"] = text
+        user_states[user_id]["batch_text_step"] = "color"
+        await message.answer(f"Текст «{text}» принят. Каким цветом его написать?", reply_markup=color_kb)
+        return
+
+    # Одиночный текст
     state_msg_id = None
     for mid, st in user_states.get(user_id, {}).items():
-        if st.get("state") == "waiting_text": state_msg_id = mid; break
+        if isinstance(st, dict) and st.get("state") == "waiting_text": state_msg_id = mid; break
     if state_msg_id:
         user_states[user_id][state_msg_id]["state"] = "waiting_color"
         user_states[user_id][state_msg_id]["text"] = message.text
@@ -475,9 +538,19 @@ async def handle_text_input(message: types.Message):
 @dp.callback_query(F.data.startswith("color_"))
 async def process_color_choice(callback: types.CallbackQuery):
     user_id = callback.from_user.id
+    
+    # Пакетный текст
+    if user_id in user_states and "batch_text" in user_states[user_id]:
+        user_states[user_id]["batch_text_color"] = callback.data
+        user_states[user_id]["batch_text_step"] = "place"
+        await callback.message.edit_text("📍 Выбери место для текста:", reply_markup=place_kb)
+        await callback.answer()
+        return
+
+    # Одиночный текст
     state_msg_id = None
     for mid, st in user_states.get(user_id, {}).items():
-        if st.get("state") == "waiting_color": state_msg_id = mid; break
+        if isinstance(st, dict) and st.get("state") == "waiting_color": state_msg_id = mid; break
     if not state_msg_id: await callback.answer("Ошибка. Начни заново.", show_alert=True); return
     user_states[user_id][state_msg_id]["state"] = "waiting_place"
     user_states[user_id][state_msg_id]["color"] = callback.data
@@ -487,9 +560,19 @@ async def process_color_choice(callback: types.CallbackQuery):
 @dp.callback_query(F.data.startswith("place_"))
 async def process_place_choice(callback: types.CallbackQuery):
     user_id = callback.from_user.id
+    
+    # Пакетный текст
+    if user_id in user_states and "batch_text_color" in user_states[user_id]:
+        user_states[user_id]["batch_text_place"] = callback.data
+        user_states[user_id]["batch_text_step"] = "size"
+        await callback.message.edit_text("Выбери размер шрифта:", reply_markup=size_kb)
+        await callback.answer()
+        return
+
+    # Одиночный текст
     state_msg_id = None
     for mid, st in user_states.get(user_id, {}).items():
-        if st.get("state") == "waiting_place": state_msg_id = mid; break
+        if isinstance(st, dict) and st.get("state") == "waiting_place": state_msg_id = mid; break
     if not state_msg_id: await callback.answer("Ошибка. Начни заново.", show_alert=True); return
     user_states[user_id][state_msg_id]["state"] = "waiting_size"
     user_states[user_id][state_msg_id]["place"] = callback.data
@@ -499,9 +582,130 @@ async def process_place_choice(callback: types.CallbackQuery):
 @dp.callback_query(F.data.startswith("size_"))
 async def process_size_choice(callback: types.CallbackQuery):
     user_id = callback.from_user.id
+    
+    # Пакетный текст
+    if user_id in user_states and "batch_text_place" in user_states[user_id]:
+        photos = user_states[user_id].get("batch_photos", [])
+        text = user_states[user_id].get("batch_text")
+        color_data = user_states[user_id].get("batch_text_color")
+        place_data = user_states[user_id].get("batch_text_place")
+        size_data = callback.data
+        
+        if not photos or not text:
+            await callback.answer("Ошибка. Начни заново.", show_alert=True); return
+
+        if color_data == "color_red": fill_color = (255, 0, 0)
+        elif color_data == "color_white": fill_color = (255, 255, 255)
+        elif color_data == "color_yellow": fill_color = (255, 255, 0)
+        elif color_data == "color_green": fill_color = (0, 255, 0)
+        else: fill_color = (255, 0, 0)
+        if color_data == "color_white": bg_color = (0, 0, 0, 150)
+        else: bg_color = (255, 255, 255, 150)
+        
+        font_size = 80
+        if size_data == "size_small": font_size = 40
+        elif size_data == "size_medium": font_size = 80
+        elif size_data == "size_large": font_size = 120
+
+        (balance, _), _ = get_user(user_id)
+        if balance < len(photos):
+            await callback.message.edit_text(f"❌ У тебя {balance} обработок, а фото {len(photos)}. Пополни баланс.")
+            return
+        if not try_consume(user_id, len(photos)):
+            await callback.message.edit_text("❌ Не удалось списать обработки.")
+            return
+
+        await callback.message.edit_text(f"📦 Принял {len(photos)} фото. Начинаю обработку...")
+        success_count = 0
+        for i, file_id in enumerate(photos):
+            try:
+                await bot.send_message(user_id, f"⏳ Обрабатываю {i+1} из {len(photos)}...")
+                image = await download_image(file_id)
+                image.thumbnail((1200, 1200))
+                draw = ImageDraw.Draw(image)
+                font_path = os.path.join(os.path.dirname(__file__), "ofont.ru_Roboto.ttf")
+                try: font = ImageFont.truetype(font_path, font_size)
+                except IOError: font = ImageFont.load_default()
+                img_width, img_height = image.size
+                safe_margin_x = 10
+                safe_margin_y = 10
+                if place_data in ["place_br", "place_tl"]: max_box_width = int(img_width * 0.9) 
+                else: max_box_width = img_width - (safe_margin_x * 2)
+                max_box_height = img_height - (safe_margin_y * 2)
+                words = text.split()
+                lines = []
+                if len(words) > 2 and place_data in ["place_br", "place_tl"]:
+                    mid = len(words) // 2
+                    lines.append(" ".join(words[:mid]))
+                    lines.append(" ".join(words[mid:]))
+                else: lines.append(text)
+                while True:
+                    try:
+                        max_line_width = 0
+                        total_height = 0
+                        for line in lines:
+                            left, top, right, bottom = draw.textbbox((0, 0), line, font=font)
+                            max_line_width = max(max_line_width, right - left)
+                            total_height += (bottom - top) + 10
+                    except AttributeError:
+                        max_line_width = 0
+                        total_height = 0
+                        for line in lines:
+                            w, h = draw.textsize(line, font=font)
+                            max_line_width = max(max_line_width, w)
+                            total_height += h + 10
+                    padding_box = int(font_size * 0.2)
+                    box_width = max_line_width + (padding_box * 2)
+                    box_height = total_height + (padding_box * 2)
+                    if (box_width > max_box_width or box_height > max_box_height) and font_size > 10:
+                        font_size -= 5
+                        try: font = ImageFont.truetype(font_path, font_size)
+                        except IOError: font = ImageFont.load_default()
+                    else: break
+                if place_data == "place_br":
+                    box_x = img_width - box_width - safe_margin_x
+                    box_y = img_height - box_height - safe_margin_y
+                elif place_data == "place_tl":
+                    box_x = safe_margin_x
+                    box_y = safe_margin_y
+                else:
+                    box_x = (img_width - box_width) / 2
+                    box_y = (img_height - box_height) / 2
+                overlay = Image.new('RGBA', image.size, (255, 255, 255, 0))
+                draw_overlay = ImageDraw.Draw(overlay)
+                draw_overlay.rounded_rectangle([box_x, box_y, box_x + box_width, box_y + box_height], radius=int(font_size*0.2), fill=bg_color)
+                image = Image.alpha_composite(image.convert('RGBA'), overlay).convert('RGB')
+                draw = ImageDraw.Draw(image) 
+                current_y = box_y + padding_box
+                for line in lines:
+                    try:
+                        left, top, right, bottom = draw.textbbox((0, 0), line, font=font)
+                        w = right - left
+                        h = bottom - top
+                    except AttributeError: w, h = draw.textsize(line, font=font)
+                    line_x = box_x + (box_width - w) / 2
+                    draw.text((line_x, current_y), line, fill=fill_color, font=font, stroke_width=0)
+                    current_y += h + 10
+                image = add_watermark(image)
+                output_bytes = io.BytesIO()
+                image.save(output_bytes, format="JPEG", quality=95)
+                output_bytes.seek(0)
+                await bot.send_photo(chat_id=user_id, photo=BufferedInputFile(output_bytes.read(), filename=f"batch_text_{i+1}.jpg"), caption=f"✅ Фото {i+1} готово!")
+                success_count += 1
+                increment_processed(user_id)
+            except Exception as e:
+                logger.error(f"Ошибка пакетного текста: {e}")
+                await bot.send_message(user_id, f"⚠️ Ошибка с фото {i+1}: {str(e)[:100]}")
+        await bot.send_message(user_id, f"✅ Пакетная обработка завершена! Успешно: {success_count}/{len(photos)}.")
+        for key in ["batch_photos", "batch_text", "batch_text_color", "batch_text_place", "batch_text_step"]:
+            user_states[user_id].pop(key, None)
+        await callback.answer()
+        return
+
+    # Одиночный текст
     state_msg_id = None
     for mid, st in user_states.get(user_id, {}).items():
-        if st.get("state") == "waiting_size": state_msg_id = mid; break
+        if isinstance(st, dict) and st.get("state") == "waiting_size": state_msg_id = mid; break
     if not state_msg_id: await callback.answer("Ошибка. Начни заново.", show_alert=True); return
     state = user_states[user_id][state_msg_id]
     color_data = state["color"]
