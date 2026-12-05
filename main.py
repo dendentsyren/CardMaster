@@ -396,7 +396,6 @@ async def process_place_choice(callback: types.CallbackQuery):
     await callback.message.edit_text("Выбери размер шрифта:", reply_markup=size_kb)
     await callback.answer()
 
-# ИЗМЕНЕНА ТОЛЬКО ЭТА ФУНКЦИЯ (возвращена ваша логика + увеличены размеры)
 @dp.callback_query(F.data.startswith("size_"))
 async def process_size_choice(callback: types.CallbackQuery):
     user_id = callback.from_user.id
@@ -413,17 +412,18 @@ async def process_size_choice(callback: types.CallbackQuery):
     elif color_data == "color_green": fill_color = (0, 255, 0)
     else: fill_color = (255, 0, 0)
 
-    if color_data == "color_white": bg_color = (0, 0, 0, 150)
-    else: bg_color = (255, 255, 255, 150)
+    if color_data == "color_white":
+        bg_color = (0, 0, 0, 150)
+    else:
+        bg_color = (255, 255, 255, 150)
 
     place_data = state["place"]
     size_data = callback.data
     
-    # УВЕЛИЧИЛИ БАЗОВЫЕ РАЗМЕРЫ (было 40, 80, 120)
     font_size = 80
-    if size_data == "size_small": font_size = 50
-    elif size_data == "size_medium": font_size = 100
-    elif size_data == "size_large": font_size = 150
+    if size_data == "size_small": font_size = 40
+    elif size_data == "size_medium": font_size = 80
+    elif size_data == "size_large": font_size = 120
 
     text_to_add = state["text"]
     if not try_consume(user_id): await callback.message.edit_text("❌ Закончились обработки."); return
@@ -439,9 +439,11 @@ async def process_size_choice(callback: types.CallbackQuery):
 
         img_width, img_height = img.size
         
+        # ИЗМЕНЕНО: Отступы уменьшены до 10
         safe_margin_x = 10
         safe_margin_y = 10
         
+        # ИЗМЕНЕНО: Лимит ширины плашки для углов теперь 90%
         if place_data in ["place_br", "place_tl"]:
             max_box_width = int(img_width * 0.9) 
         else:
@@ -449,7 +451,6 @@ async def process_size_choice(callback: types.CallbackQuery):
             
         max_box_height = img_height - (safe_margin_y * 2)
 
-        # ВАША ЛОГИКА ПЕРЕНОСА СТРОК
         words = text_to_add.split()
         lines = []
         
@@ -460,7 +461,6 @@ async def process_size_choice(callback: types.CallbackQuery):
         else:
             lines.append(text_to_add)
 
-        # ВАШ ЦИКЛ ПОДБОРА РАЗМЕРА
         while True:
             try:
                 max_line_width = 0
@@ -488,7 +488,6 @@ async def process_size_choice(callback: types.CallbackQuery):
             else:
                 break
 
-        # Позиция плашки
         if place_data == "place_br":
             box_x = img_width - box_width - safe_margin_x
             box_y = img_height - box_height - safe_margin_y
@@ -501,6 +500,7 @@ async def process_size_choice(callback: types.CallbackQuery):
 
         overlay = Image.new('RGBA', img.size, (255, 255, 255, 0))
         draw_overlay = ImageDraw.Draw(overlay)
+        
         draw_overlay.rounded_rectangle(
             [box_x, box_y, box_x + box_width, box_y + box_height], 
             radius=int(font_size*0.2), 
