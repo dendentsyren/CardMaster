@@ -144,6 +144,114 @@ def add_watermark(image: Image.Image) -> Image.Image:
         logger.error(f"Ошибка водяного знака: {e}")
         return image
 
+# ---------- ФУНКЦИИ ОБРАБОТКИ (общие для одиночного и пакетного) ----------
+def process_remove_bg(image: Image.Image) -> Image.Image:
+    session = new_session("isnet-general-use")
+    output_image = remove(image, session=session)
+    if output_image.mode == 'RGBA':
+        alpha = output_image.split()[3]
+        alpha = alpha.filter(ImageFilter.GaussianBlur(radius=1))
+        output_image.putalpha(alpha)
+    final_image = Image.new("RGB", output_image.size, (255, 255, 255))
+    if output_image.mode == 'RGBA': final_image.paste(output_image, mask=output_image.split()[3])
+    else: final_image.paste(output_image, (0, 0))
+    return final_image
+
+def process_resize(image: Image.Image, target_size: tuple) -> Image.Image:
+    bg = image.copy()
+    bg = ImageOps.fit(bg, target_size, Image.Resampling.LANCZOS)
+    bg = bg.filter(ImageFilter.GaussianBlur(radius=20))
+    img_copy = image.copy()
+    img_copy.thumbnail(target_size, Image.Resampling.LANCZOS)
+    x = (target_size[0] - img_copy.width) // 2
+    y = (target_size[1] - img_copy.height) // 2
+    if img_copy.mode == 'RGBA': bg.paste(img_copy, (x, y), mask=img_copy.split()[3])
+    else: bg.paste(img_copy, (x, y))
+    return bg
+
+def process_add_text(image: Image.Image, text: str, fill_color: tuple, bg_color: tuple, place: str, font_size: int) -> Image.Image:
+    draw = ImageDraw.Draw(image)
+    font_path = os.path.join(os.path.dirname(__file__), "ofont.ru_Roboto.ttf")
+    try: font = ImageFont.truetype(font_path, font_size)
+    except IOError: font = ImageFont.load_default()
+    img_width, img_height = image.size
+    safe_margin_x = 10
+    safe_margin_y = 10
+    if place in ["place_br", "place_tl"]: max_box_width = int(img_width * 0.9) 
+    else: max_box_width = img_width - (safe_margin_x * 2)
+    max_box_height = img_height - (safe_margin_y * 2)
+    words = text.split()
+    lines = []
+    if len(words) > 2 and place in ["place_br", "place_tl"]:
+        mid = len(words) // 2
+        lines.append(" ".join(words[:mid]))
+        lines.append(" ".join(words[mid:]))
+    else: lines.append(text)
+    while True:
+        try:
+            max_line_width = 0
+            total_height = 0
+            for line in lines:
+                left, top, right, bottom = draw.textbbox((0, 0), line, font=font)
+                max_line_width = max(max_line_width, right - left)
+                total_height += (bottom - top) + 10
+        except AttributeError:
+            max_line_width = 0
+            total_height = 0
+            for line in lines:
+                w, h = draw.textsize(line, font=font)
+                max_line_width = max(max_line_width, w)
+                total_height += h + 10
+        padding_box = int(font_size * 0.2)
+        box_width = max_line_width + (padding_box * 2)
+        box_height = total_height + (padding_box * 2)
+        if (box_width > max_box_width or box_height > max_box_height) and font_size > 10:
+            font_size -= 5
+            try: font = ImageFont.truetype(font_path, font_size)
+            except IOError: font = ImageFont.load_default()
+        else: break
+    if place == "place_br":
+        box_x = img_width - box_width - safe_margin_x
+        box_y = img_height - box_height - safe_margin_y
+    elif place == "place_tl":
+        box_x = safe_margin_x
+        box_y = safe_margin_y
+    else:
+        box_x = (img_width - box_width) / 2
+        box_y = (img_height - box_height) / 2
+    overlay = Image.new('RGBA', image.size, (255, 255, 255, 0))
+    draw_overlay = ImageDraw.Draw(overlay)
+    draw_overlay.rounded_rectangle([box_x, box_y, box_x + box_width, box_y + box_height], radius=int(font_size*0.2), fill=bg_color)
+    image = Image.alpha_composite(image.convert('RGBA'), overlay).convert('RGB')
+    draw = ImageDraw.Draw(image) 
+    current_y = box_y + padding_box
+    for line in lines:
+        try:
+            left, top, right, bottom = draw.textbbox((0, 0), line, font=font)
+            w = right - left
+            h = bottom - top
+        except AttributeError: w, h = draw.textsize(line, font=font)
+        line_x = box_x + (box_width - w) / 2
+        draw.text((line_x, current_y), line, fill=fill_color, font=font, stroke_width=0)
+        current_y += h + 10
+    return image
+
+def get_colors(color_data: str) -> tuple:
+    if color_data == "color_red": fill_color = (255, 0, 0)
+    elif color_data == "color_white": fill_color = (255, 255, 255)
+    elif color_data == "color_yellow": fill_color = (255, 255, 0)
+    elif color_data == "color_green": fill_color = (0, 255, 0)
+    else: fill_color = (255, 0, 0)
+    if color_data == "color_white": bg_color = (0, 0, 0, 150)
+    else: bg_color = (255, 255, 255, 150)
+    return fill_color, bg_color
+
+def get_font_size(size_data: str) -> int:
+    if size_data == "size_small": return 40
+    elif size_data == "size_medium": return 80
+    elif size_data == "size_large": return 120
+    return 80
+
 # ---------- Клавиатуры ----------
 main_kb = ReplyKeyboardMarkup(
     keyboard=[
@@ -278,10 +386,61 @@ async def process_batch_action(callback: types.CallbackQuery):
     user_id = callback.from_user.id
     action = callback.data.replace("batch_", "")
     
+    if action == "resize":
+        if user_id not in user_states: user_states[user_id] = {}
+        user_states[user_id]["batch_action"] = "resize"
+        await callback.message.edit_text("📐 Выбери формат для всех фото:", reply_markup=format_kb)
+        await callback.answer()
+        return
+
     if user_id not in user_states: user_states[user_id] = {}
     user_states[user_id]["batch_action"] = action
     
     await callback.message.edit_text("Отправь мне альбом с фото (до 10 штук). Я обработаю их все.")
+    await callback.answer()
+
+@dp.callback_query(F.data.startswith("format_"))
+async def process_format_choice(callback: types.CallbackQuery):
+    user_id = callback.from_user.id
+    
+    # Если это пакетный ресайз
+    if user_id in user_states and user_states[user_id].get("batch_action") == "resize":
+        if callback.data == "format_900x1200": target_size = (900, 1200)
+        elif callback.data == "format_1000x1000": target_size = (1000, 1000)
+        elif callback.data == "format_1200x1600": target_size = (1200, 1600)
+        else: await callback.answer("Неизвестный формат.", show_alert=True); return
+        
+        user_states[user_id]["batch_target_size"] = target_size
+        await callback.message.edit_text("Отправь мне альбом с фото (до 10 штук). Я обработаю их все.")
+        await callback.answer()
+        return
+
+    # Одиночный ресайз
+    state_msg_id = None
+    for mid, st in user_states.get(user_id, {}).items():
+        if isinstance(st, dict) and st.get("state") == "waiting_action": state_msg_id = mid; break
+    if not state_msg_id: await callback.answer("Фото устарело.", show_alert=True); return
+    state = user_states[user_id][state_msg_id]
+    if callback.data == "format_900x1200": target_size = (900, 1200)
+    elif callback.data == "format_1000x1000": target_size = (1000, 1000)
+    elif callback.data == "format_1200x1600": target_size = (1200, 1600)
+    else: await callback.answer("Неизвестный формат.", show_alert=True); return
+    if not try_consume(user_id, 1): await callback.message.edit_text("❌ У тебя закончились обработки."); return
+    try: await callback.message.edit_text(f"⏳ Изменяю размер до {target_size[0]}x{target_size[1]}...")
+    except TelegramBadRequest: await callback.message.edit_caption(f"⏳ Изменяю размер до {target_size[0]}x{target_size[1]}...")
+    try:
+        input_image = await download_image(state["file_id"])
+        final_image = process_resize(input_image, target_size)
+        final_image = add_watermark(final_image)
+        increment_processed(user_id)
+        output_bytes = io.BytesIO()
+        final_image.save(output_bytes, format="JPEG", quality=95)
+        output_bytes.seek(0)
+        await callback.message.delete()
+        await callback.message.answer_photo(photo=BufferedInputFile(output_bytes.read(), filename="result_resize.jpg"), caption=f"✅ Готово! Размер {target_size[0]}x{target_size[1]}.")
+        del user_states[user_id][state_msg_id]
+    except Exception as e:
+        update_balance(user_id, 1); await callback.message.answer(f"⚠️ Ошибка: {str(e)[:100]}")
     await callback.answer()
 
 @dp.message(F.media_group_id)
@@ -314,6 +473,10 @@ async def process_media_group(user_id: int, media_group_id: str):
         await bot.send_message(user_id, "📝 Напиши текст, который нужно добавить на все фото.")
         return
 
+    if action == "resize" and "batch_target_size" not in user_states[user_id]:
+        await bot.send_message(user_id, "❌ Формат не выбран. Начни заново.")
+        return
+
     (balance, _), _ = get_user(user_id)
     if balance < len(photos):
         await bot.send_message(user_id, f"❌ У тебя {balance} обработок, а фото {len(photos)}. Пополни баланс или отправь меньше фото.")
@@ -332,27 +495,10 @@ async def process_media_group(user_id: int, media_group_id: str):
             
             if action == "remove_bg":
                 async with CPU_SEMAPHORE:
-                    session = new_session("isnet-general-use")
-                    output_image = remove(input_image, session=session)
-                if output_image.mode == 'RGBA':
-                    alpha = output_image.split()[3]
-                    alpha = alpha.filter(ImageFilter.GaussianBlur(radius=1))
-                    output_image.putalpha(alpha)
-                final_image = Image.new("RGB", output_image.size, (255, 255, 255))
-                if output_image.mode == 'RGBA': final_image.paste(output_image, mask=output_image.split()[3])
-                else: final_image.paste(output_image, (0, 0))
+                    final_image = process_remove_bg(input_image)
             elif action == "resize":
-                target_size = (900, 1200)
-                bg = input_image.copy()
-                bg = ImageOps.fit(bg, target_size, Image.Resampling.LANCZOS)
-                bg = bg.filter(ImageFilter.GaussianBlur(radius=20))
-                img_copy = input_image.copy()
-                img_copy.thumbnail(target_size, Image.Resampling.LANCZOS)
-                x = (target_size[0] - img_copy.width) // 2
-                y = (target_size[1] - img_copy.height) // 2
-                if img_copy.mode == 'RGBA': bg.paste(img_copy, (x, y), mask=img_copy.split()[3])
-                else: bg.paste(img_copy, (x, y))
-                final_image = bg
+                target_size = user_states[user_id]["batch_target_size"]
+                final_image = process_resize(input_image, target_size)
             else:
                 final_image = input_image
 
@@ -374,8 +520,8 @@ async def process_media_group(user_id: int, media_group_id: str):
             logger.error(f"Ошибка пакетной обработки: {e}")
             await bot.send_message(user_id, f"⚠️ Ошибка с фото {i+1}: {str(e)[:100]}")
     await bot.send_message(user_id, f"✅ Пакетная обработка завершена! Успешно: {success_count}/{len(photos)}.")
-    user_states[user_id].pop("batch_action", None)
-    user_states[user_id].pop("batch_photos", None)
+    for key in ["batch_action", "batch_photos", "batch_target_size"]:
+        user_states[user_id].pop(key, None)
 
 # --- ОДИНОЧНАЯ ОБРАБОТКА ---
 @dp.message(F.photo)
@@ -413,15 +559,7 @@ async def action_remove_bg(callback: types.CallbackQuery):
         input_image = await download_image(state["file_id"])
         input_image.thumbnail((1200, 1200)) 
         async with CPU_SEMAPHORE:
-            session = new_session("isnet-general-use")
-            output_image = remove(input_image, session=session)
-        if output_image.mode == 'RGBA':
-            alpha = output_image.split()[3]
-            alpha = alpha.filter(ImageFilter.GaussianBlur(radius=1))
-            output_image.putalpha(alpha)
-        final_image = Image.new("RGB", output_image.size, (255, 255, 255))
-        if output_image.mode == 'RGBA': final_image.paste(output_image, mask=output_image.split()[3])
-        else: final_image.paste(output_image, (0, 0))
+            final_image = process_remove_bg(input_image)
         enhancer = ImageEnhance.Brightness(final_image)
         final_image = enhancer.enhance(1.05) 
         enhancer = ImageEnhance.Contrast(final_image)
@@ -453,44 +591,6 @@ async def action_resize(callback: types.CallbackQuery):
     except TelegramBadRequest: await callback.message.edit_text("📐 Выбери нужный формат для фото:", reply_markup=format_kb)
     await callback.answer()
 
-@dp.callback_query(F.data.startswith("format_"))
-async def process_format_choice(callback: types.CallbackQuery):
-    user_id = callback.from_user.id
-    state_msg_id = None
-    for mid, st in user_states.get(user_id, {}).items():
-        if isinstance(st, dict) and st.get("state") == "waiting_action": state_msg_id = mid; break
-    if not state_msg_id: await callback.answer("Фото устарело.", show_alert=True); return
-    state = user_states[user_id][state_msg_id]
-    if callback.data == "format_900x1200": target_size = (900, 1200)
-    elif callback.data == "format_1000x1000": target_size = (1000, 1000)
-    elif callback.data == "format_1200x1600": target_size = (1200, 1600)
-    else: await callback.answer("Неизвестный формат.", show_alert=True); return
-    if not try_consume(user_id, 1): await callback.message.edit_text("❌ У тебя закончились обработки."); return
-    try: await callback.message.edit_text(f"⏳ Изменяю размер до {target_size[0]}x{target_size[1]}...")
-    except TelegramBadRequest: await callback.message.edit_caption(f"⏳ Изменяю размер до {target_size[0]}x{target_size[1]}...")
-    try:
-        input_image = await download_image(state["file_id"])
-        bg = input_image.copy()
-        bg = ImageOps.fit(bg, target_size, Image.Resampling.LANCZOS)
-        bg = bg.filter(ImageFilter.GaussianBlur(radius=20))
-        img_copy = input_image.copy()
-        img_copy.thumbnail(target_size, Image.Resampling.LANCZOS)
-        x = (target_size[0] - img_copy.width) // 2
-        y = (target_size[1] - img_copy.height) // 2
-        if img_copy.mode == 'RGBA': bg.paste(img_copy, (x, y), mask=img_copy.split()[3])
-        else: bg.paste(img_copy, (x, y))
-        final_image = add_watermark(bg)
-        increment_processed(user_id)
-        output_bytes = io.BytesIO()
-        final_image.save(output_bytes, format="JPEG", quality=95)
-        output_bytes.seek(0)
-        await callback.message.delete()
-        await callback.message.answer_photo(photo=BufferedInputFile(output_bytes.read(), filename="result_resize.jpg"), caption=f"✅ Готово! Размер {target_size[0]}x{target_size[1]}.")
-        del user_states[user_id][state_msg_id]
-    except Exception as e:
-        update_balance(user_id, 1); await callback.message.answer(f"⚠️ Ошибка: {str(e)[:100]}")
-    await callback.answer()
-
 @dp.callback_query(F.data == "back_to_actions")
 async def back_to_actions(callback: types.CallbackQuery):
     try: await callback.message.edit_caption("📸 Фото получено! Что с ним сделать?", reply_markup=photo_actions_kb)
@@ -514,7 +614,6 @@ async def handle_text_input(message: types.Message):
     
     # Пакетный текст
     if user_id in user_states and "batch_photos" in user_states[user_id]:
-        photos = user_states[user_id]["batch_photos"]
         text = message.text
         user_states[user_id]["batch_text"] = text
         await message.answer(f"Текст «{text}» принят. Каким цветом его написать?", reply_markup=color_kb)
@@ -588,18 +687,8 @@ async def process_size_choice(callback: types.CallbackQuery):
         if not photos or not text:
             await callback.answer("Ошибка. Начни заново.", show_alert=True); return
 
-        if color_data == "color_red": fill_color = (255, 0, 0)
-        elif color_data == "color_white": fill_color = (255, 255, 255)
-        elif color_data == "color_yellow": fill_color = (255, 255, 0)
-        elif color_data == "color_green": fill_color = (0, 255, 0)
-        else: fill_color = (255, 0, 0)
-        if color_data == "color_white": bg_color = (0, 0, 0, 150)
-        else: bg_color = (255, 255, 255, 150)
-        
-        font_size = 80
-        if size_data == "size_small": font_size = 40
-        elif size_data == "size_medium": font_size = 80
-        elif size_data == "size_large": font_size = 120
+        fill_color, bg_color = get_colors(color_data)
+        font_size = get_font_size(size_data)
 
         (balance, _), _ = get_user(user_id)
         if balance < len(photos):
@@ -616,70 +705,7 @@ async def process_size_choice(callback: types.CallbackQuery):
                 await bot.send_message(user_id, f"⏳ Обрабатываю {i+1} из {len(photos)}...")
                 image = await download_image(file_id)
                 image.thumbnail((1200, 1200))
-                draw = ImageDraw.Draw(image)
-                font_path = os.path.join(os.path.dirname(__file__), "ofont.ru_Roboto.ttf")
-                try: font = ImageFont.truetype(font_path, font_size)
-                except IOError: font = ImageFont.load_default()
-                img_width, img_height = image.size
-                safe_margin_x = 10
-                safe_margin_y = 10
-                if place_data in ["place_br", "place_tl"]: max_box_width = int(img_width * 0.9) 
-                else: max_box_width = img_width - (safe_margin_x * 2)
-                max_box_height = img_height - (safe_margin_y * 2)
-                words = text.split()
-                lines = []
-                if len(words) > 2 and place_data in ["place_br", "place_tl"]:
-                    mid = len(words) // 2
-                    lines.append(" ".join(words[:mid]))
-                    lines.append(" ".join(words[mid:]))
-                else: lines.append(text)
-                while True:
-                    try:
-                        max_line_width = 0
-                        total_height = 0
-                        for line in lines:
-                            left, top, right, bottom = draw.textbbox((0, 0), line, font=font)
-                            max_line_width = max(max_line_width, right - left)
-                            total_height += (bottom - top) + 10
-                    except AttributeError:
-                        max_line_width = 0
-                        total_height = 0
-                        for line in lines:
-                            w, h = draw.textsize(line, font=font)
-                            max_line_width = max(max_line_width, w)
-                            total_height += h + 10
-                    padding_box = int(font_size * 0.2)
-                    box_width = max_line_width + (padding_box * 2)
-                    box_height = total_height + (padding_box * 2)
-                    if (box_width > max_box_width or box_height > max_box_height) and font_size > 10:
-                        font_size -= 5
-                        try: font = ImageFont.truetype(font_path, font_size)
-                        except IOError: font = ImageFont.load_default()
-                    else: break
-                if place_data == "place_br":
-                    box_x = img_width - box_width - safe_margin_x
-                    box_y = img_height - box_height - safe_margin_y
-                elif place_data == "place_tl":
-                    box_x = safe_margin_x
-                    box_y = safe_margin_y
-                else:
-                    box_x = (img_width - box_width) / 2
-                    box_y = (img_height - box_height) / 2
-                overlay = Image.new('RGBA', image.size, (255, 255, 255, 0))
-                draw_overlay = ImageDraw.Draw(overlay)
-                draw_overlay.rounded_rectangle([box_x, box_y, box_x + box_width, box_y + box_height], radius=int(font_size*0.2), fill=bg_color)
-                image = Image.alpha_composite(image.convert('RGBA'), overlay).convert('RGB')
-                draw = ImageDraw.Draw(image) 
-                current_y = box_y + padding_box
-                for line in lines:
-                    try:
-                        left, top, right, bottom = draw.textbbox((0, 0), line, font=font)
-                        w = right - left
-                        h = bottom - top
-                    except AttributeError: w, h = draw.textsize(line, font=font)
-                    line_x = box_x + (box_width - w) / 2
-                    draw.text((line_x, current_y), line, fill=fill_color, font=font, stroke_width=0)
-                    current_y += h + 10
+                image = process_add_text(image, text, fill_color, bg_color, place_data, font_size)
                 image = add_watermark(image)
                 output_bytes = io.BytesIO()
                 image.save(output_bytes, format="JPEG", quality=95)
@@ -703,88 +729,16 @@ async def process_size_choice(callback: types.CallbackQuery):
     if not state_msg_id: await callback.answer("Ошибка. Начни заново.", show_alert=True); return
     state = user_states[user_id][state_msg_id]
     color_data = state["color"]
-    if color_data == "color_red": fill_color = (255, 0, 0)
-    elif color_data == "color_white": fill_color = (255, 255, 255)
-    elif color_data == "color_yellow": fill_color = (255, 255, 0)
-    elif color_data == "color_green": fill_color = (0, 255, 0)
-    else: fill_color = (255, 0, 0)
-    if color_data == "color_white": bg_color = (0, 0, 0, 150)
-    else: bg_color = (255, 255, 255, 150)
+    fill_color, bg_color = get_colors(color_data)
     place_data = state["place"]
     size_data = callback.data
-    font_size = 80
-    if size_data == "size_small": font_size = 40
-    elif size_data == "size_medium": font_size = 80
-    elif size_data == "size_large": font_size = 120
+    font_size = get_font_size(size_data)
     text_to_add = state["text"]
     if not try_consume(user_id, 1): await callback.message.edit_text("❌ Закончились обработки."); return
     try:
         image = await download_image(state["file_id"])
         img = image.copy()
-        draw = ImageDraw.Draw(img) 
-        font_path = os.path.join(os.path.dirname(__file__), "ofont.ru_Roboto.ttf")
-        try: font = ImageFont.truetype(font_path, font_size)
-        except IOError: font = ImageFont.load_default()
-        img_width, img_height = img.size
-        safe_margin_x = 10
-        safe_margin_y = 10
-        if place_data in ["place_br", "place_tl"]: max_box_width = int(img_width * 0.9) 
-        else: max_box_width = img_width - (safe_margin_x * 2)
-        max_box_height = img_height - (safe_margin_y * 2)
-        words = text_to_add.split()
-        lines = []
-        if len(words) > 2 and place_data in ["place_br", "place_tl"]:
-            mid = len(words) // 2
-            lines.append(" ".join(words[:mid]))
-            lines.append(" ".join(words[mid:]))
-        else: lines.append(text_to_add)
-        while True:
-            try:
-                max_line_width = 0
-                total_height = 0
-                for line in lines:
-                    left, top, right, bottom = draw.textbbox((0, 0), line, font=font)
-                    max_line_width = max(max_line_width, right - left)
-                    total_height += (bottom - top) + 10
-            except AttributeError:
-                max_line_width = 0
-                total_height = 0
-                for line in lines:
-                    w, h = draw.textsize(line, font=font)
-                    max_line_width = max(max_line_width, w)
-                    total_height += h + 10
-            padding_box = int(font_size * 0.2)
-            box_width = max_line_width + (padding_box * 2)
-            box_height = total_height + (padding_box * 2)
-            if (box_width > max_box_width or box_height > max_box_height) and font_size > 10:
-                font_size -= 5
-                try: font = ImageFont.truetype(font_path, font_size)
-                except IOError: font = ImageFont.load_default()
-            else: break
-        if place_data == "place_br":
-            box_x = img_width - box_width - safe_margin_x
-            box_y = img_height - box_height - safe_margin_y
-        elif place_data == "place_tl":
-            box_x = safe_margin_x
-            box_y = safe_margin_y
-        else:
-            box_x = (img_width - box_width) / 2
-            box_y = (img_height - box_height) / 2
-        overlay = Image.new('RGBA', img.size, (255, 255, 255, 0))
-        draw_overlay = ImageDraw.Draw(overlay)
-        draw_overlay.rounded_rectangle([box_x, box_y, box_x + box_width, box_y + box_height], radius=int(font_size*0.2), fill=bg_color)
-        img = Image.alpha_composite(img.convert('RGBA'), overlay).convert('RGB')
-        draw = ImageDraw.Draw(img) 
-        current_y = box_y + padding_box
-        for line in lines:
-            try:
-                left, top, right, bottom = draw.textbbox((0, 0), line, font=font)
-                w = right - left
-                h = bottom - top
-            except AttributeError: w, h = draw.textsize(line, font=font)
-            line_x = box_x + (box_width - w) / 2
-            draw.text((line_x, current_y), line, fill=fill_color, font=font, stroke_width=0)
-            current_y += h + 10
+        img = process_add_text(img, text_to_add, fill_color, bg_color, place_data, font_size)
         img = add_watermark(img)
         increment_processed(user_id)
         output_bytes = io.BytesIO()
