@@ -47,9 +47,15 @@ def get_conn() -> sqlite3.Connection:
             referred_by INTEGER DEFAULT 0,
             has_made_request INTEGER DEFAULT 0,
             ref_bonus_paid INTEGER DEFAULT 0,
-            is_banned INTEGER DEFAULT 0
+            is_banned INTEGER DEFAULT 0,
+            total_processed INTEGER DEFAULT 0
         )
     """)
+    # Безопасная миграция: добавляем колонку, если ее нет (для старых баз)
+    try:
+        conn.execute("ALTER TABLE users ADD COLUMN total_processed INTEGER DEFAULT 0")
+    except sqlite3.OperationalError:
+        pass # Колонка уже есть
     conn.commit()
     return conn
 
@@ -97,6 +103,12 @@ def try_consume(user_id: int) -> bool:
         conn.commit()
         return cur.rowcount > 0
 
+# НОВАЯ ФУНКЦИЯ: Счетчик обработанных фото
+def increment_processed(user_id: int) -> None:
+    with closing(get_conn()) as conn:
+        conn.execute("UPDATE users SET total_processed = total_processed + 1 WHERE user_id = ?", (user_id,))
+        conn.commit()
+
 def check_and_pay_referral(user_id: int):
     with closing(get_conn()) as conn:
         cur = conn.execute("SELECT referred_by, has_made_request, ref_bonus_paid FROM users WHERE user_id = ?", (user_id,))
@@ -111,22 +123,17 @@ def check_and_pay_referral(user_id: int):
 
 # ---------- ВОДЯНОЙ ЗНАК ----------
 def add_watermark(image: Image.Image) -> Image.Image:
-    """Добавляет полупрозрачный водяной знак 'CardMaster' в правый нижний угол."""
     try:
-        # Создаем копию, чтобы не портить оригинал
         img = image.copy().convert("RGBA")
         overlay = Image.new("RGBA", img.size, (255, 255, 255, 0))
         draw = ImageDraw.Draw(overlay)
-        
-        # Пытаемся загрузить шрифт
         font_path = os.path.join(os.path.dirname(__file__), "ofont.ru_Roboto.ttf")
         try:
-            font = ImageFont.truetype(font_path, 40) # Размер водяного знака
+            font = ImageFont.truetype(font_path, 40) 
         except IOError:
             font = ImageFont.load_default()
         
         text = "CardMaster"
-        # Получаем размеры текста
         try:
             left, top, right, bottom = draw.textbbox((0, 0), text, font=font)
             text_width = right - left
@@ -134,19 +141,15 @@ def add_watermark(image: Image.Image) -> Image.Image:
         except AttributeError:
             text_width, text_height = draw.textsize(text, font=font)
         
-        # Позиция: правый нижний угол с отступом 20
         x = img.width - text_width - 20
         y = img.height - text_height - 20
-        
-        # Рисуем текст (белый, прозрачность 150)
         draw.text((x, y), text, fill=(255, 255, 255, 150), font=font)
         
-        # Накладываем на картинку
         result = Image.alpha_composite(img, overlay).convert("RGB")
         return result
     except Exception as e:
         logger.error(f"Ошибка водяного знака: {e}")
-        return image # Если что-то пошло не так, возвращаем оригинал
+        return image
 
 # ---------- Клавиатуры ----------
 main_kb = ReplyKeyboardMarkup(
@@ -217,7 +220,6 @@ async def cmd_start(message: types.Message):
     if status == "banned":
         await message.answer("⛔ Вы заблокированы."); return
 
-    # Уведомление админу о новом пользователе
     if status == "new" and ADMIN_ID != 0:
         try:
             await bot.send_message(
@@ -238,8 +240,16 @@ async def cmd_start(message: types.Message):
 
 @dp.message(F.text == "👤 Мой профиль")
 async def show_profile(message: types.Message):
-    (balance, _), _ = get_user(message.from_user.id)
-    await message.answer(f"👤 *Профиль*\n\n💳 Остаток обработок: *{balance}*", parse_mode="Markdown")
+    user_id = message.from_user.id
+    (balance, _), _ = get_user(user_id)
+    
+    # Получаем счетчик обработанных фото
+    with closing(get_conn()) as conn:
+        cur = conn.execute("SELECT total_processed FROM users WHERE user_id = ?", (user_id,))
+        row = cur.fetchone()
+        total_processed = row[0] if row else 0
+
+    await message.answer(f"👤 *Профиль*\n\n💳 Остаток обработок: *{balance}*\n📸 Всего обработано: *{total_processed}* фото", parse_mode="Markdown")
 
 @dp.message(F.text == "🎁 Бесплатные обработки")
 async def show_referral(message: types.Message):
@@ -324,8 +334,10 @@ async def action_remove_bg(callback: types.CallbackQuery):
         enhancer = ImageEnhance.Sharpness(final_image)
         final_image = enhancer.enhance(1.2) 
         
-        # Добавляем водяной знак
         final_image = add_watermark(final_image)
+        
+        # Увеличиваем счетчик обработанных фото
+        increment_processed(user_id)
         
         output_bytes = io.BytesIO()
         final_image.save(output_bytes, format="JPEG", quality=95)
@@ -385,8 +397,10 @@ async def process_format_choice(callback: types.CallbackQuery):
         if img_copy.mode == 'RGBA': bg.paste(img_copy, (x, y), mask=img_copy.split()[3])
         else: bg.paste(img_copy, (x, y))
         
-        # Добавляем водяной знак
         final_image = add_watermark(bg)
+        
+        # Увеличиваем счетчик обработанных фото
+        increment_processed(user_id)
 
         output_bytes = io.BytesIO()
         final_image.save(output_bytes, format="JPEG", quality=95)
@@ -414,7 +428,6 @@ async def action_add_text(callback: types.CallbackQuery):
     user_states[user_id][msg_id]["state"] = "waiting_text"
     await callback.message.edit_caption("✍️ Режим добавления текста включен.")
     
-    # ПОДСКАЗКА ДЛЯ ПОЛЬЗОВАТЕЛЯ
     await callback.message.answer("📝 Напиши текст, который нужно добавить на фото.\n\n💡 *Совет:* используйте короткие фразы (например, «ХИТ», «-50%», «НОВИНКА»), чтобы текст был крупным и хорошо читался.", parse_mode="Markdown")
     await callback.answer()
 
@@ -498,11 +511,9 @@ async def process_size_choice(callback: types.CallbackQuery):
 
         img_width, img_height = img.size
         
-        # Отступы уменьшены до 10
         safe_margin_x = 10
         safe_margin_y = 10
         
-        # Лимит ширины плашки для углов 90%
         if place_data in ["place_br", "place_tl"]:
             max_box_width = int(img_width * 0.9) 
         else:
@@ -582,8 +593,10 @@ async def process_size_choice(callback: types.CallbackQuery):
             draw.text((line_x, current_y), line, fill=fill_color, font=font, stroke_width=0)
             current_y += h + 10
 
-        # Добавляем водяной знак
         img = add_watermark(img)
+        
+        # Увеличиваем счетчик обработанных фото
+        increment_processed(user_id)
 
         output_bytes = io.BytesIO()
         img.save(output_bytes, format="JPEG", quality=95)
