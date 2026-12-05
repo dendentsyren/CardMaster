@@ -160,7 +160,6 @@ photo_actions_kb = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text="✍️ Добавить текст", callback_data="action_add_text")]
 ])
 
-# Клавиатура выбора действия для пакета
 batch_action_kb = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text="🖼 Убрать фон (для всех)", callback_data="batch_remove_bg")],
     [InlineKeyboardButton(text="📐 Изменить размер (для всех)", callback_data="batch_resize")],
@@ -266,7 +265,7 @@ async def ask_photo(message: types.Message):
         await message.answer("❌ Закончились обработки. Купи в меню."); return
     await message.answer("Отправь мне фото товара.")
 
-# --- ПАКЕТНАЯ ОБРАБОТКА С ВЫБОРОМ ДЕЙСТВИЯ ---
+# --- ПАКЕТНАЯ ОБРАБОТКА ---
 @dp.message(F.text == "📦 Пакетная обработка")
 async def ask_batch_photo(message: types.Message):
     (balance, _), _ = get_user(message.from_user.id)
@@ -290,7 +289,6 @@ async def handle_media_group(message: types.Message):
     user_id = message.from_user.id
     
     if user_id not in user_states or "batch_action" not in user_states[user_id]:
-        await message.answer("Сначала нажми «📦 Пакетная обработка» и выбери действие.")
         return
 
     media_group_id = message.media_group_id
@@ -460,7 +458,7 @@ async def process_format_choice(callback: types.CallbackQuery):
     user_id = callback.from_user.id
     state_msg_id = None
     for mid, st in user_states.get(user_id, {}).items():
-        if st.get("state") == "waiting_action": state_msg_id = mid; break
+        if isinstance(st, dict) and st.get("state") == "waiting_action": state_msg_id = mid; break
     if not state_msg_id: await callback.answer("Фото устарело.", show_alert=True); return
     state = user_states[user_id][state_msg_id]
     if callback.data == "format_900x1200": target_size = (900, 1200)
@@ -518,9 +516,7 @@ async def handle_text_input(message: types.Message):
     if user_id in user_states and "batch_photos" in user_states[user_id]:
         photos = user_states[user_id]["batch_photos"]
         text = message.text
-        del user_states[user_id]["batch_photos"]
         user_states[user_id]["batch_text"] = text
-        user_states[user_id]["batch_text_step"] = "color"
         await message.answer(f"Текст «{text}» принят. Каким цветом его написать?", reply_markup=color_kb)
         return
 
@@ -542,7 +538,6 @@ async def process_color_choice(callback: types.CallbackQuery):
     # Пакетный текст
     if user_id in user_states and "batch_text" in user_states[user_id]:
         user_states[user_id]["batch_text_color"] = callback.data
-        user_states[user_id]["batch_text_step"] = "place"
         await callback.message.edit_text("📍 Выбери место для текста:", reply_markup=place_kb)
         await callback.answer()
         return
@@ -564,7 +559,6 @@ async def process_place_choice(callback: types.CallbackQuery):
     # Пакетный текст
     if user_id in user_states and "batch_text_color" in user_states[user_id]:
         user_states[user_id]["batch_text_place"] = callback.data
-        user_states[user_id]["batch_text_step"] = "size"
         await callback.message.edit_text("Выбери размер шрифта:", reply_markup=size_kb)
         await callback.answer()
         return
@@ -697,7 +691,7 @@ async def process_size_choice(callback: types.CallbackQuery):
                 logger.error(f"Ошибка пакетного текста: {e}")
                 await bot.send_message(user_id, f"⚠️ Ошибка с фото {i+1}: {str(e)[:100]}")
         await bot.send_message(user_id, f"✅ Пакетная обработка завершена! Успешно: {success_count}/{len(photos)}.")
-        for key in ["batch_photos", "batch_text", "batch_text_color", "batch_text_place", "batch_text_step"]:
+        for key in ["batch_photos", "batch_text", "batch_text_color", "batch_text_place", "batch_action"]:
             user_states[user_id].pop(key, None)
         await callback.answer()
         return
