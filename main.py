@@ -144,7 +144,7 @@ def add_watermark(image: Image.Image) -> Image.Image:
         logger.error(f"Ошибка водяного знака: {e}")
         return image
 
-# ---------- ФУНКЦИИ ОБРАБОТКИ (общие для одиночного и пакетного) ----------
+# ---------- ФУНКЦИИ ОБРАБОТКИ ----------
 def process_remove_bg(image: Image.Image) -> Image.Image:
     session = new_session("isnet-general-use")
     output_image = remove(image, session=session)
