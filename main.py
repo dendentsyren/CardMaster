@@ -144,7 +144,7 @@ def add_watermark(image: Image.Image) -> Image.Image:
         logger.error(f"Ошибка водяного знака: {e}")
         return image
 
-# ---------- ФУНКЦИИ ОБРАБОТКИ ----------
+# ---------- СТАРЫЕ РАБОЧИЕ ФУНКЦИИ ОБРАБОТКИ ----------
 def process_remove_bg(image: Image.Image) -> Image.Image:
     session = new_session("isnet-general-use")
     output_image = remove(image, session=session)
@@ -158,12 +158,9 @@ def process_remove_bg(image: Image.Image) -> Image.Image:
     return final_image
 
 def process_resize(image: Image.Image, target_size: tuple) -> Image.Image:
-    # Создаем фон, растягивая и размывая
     bg = image.copy()
     bg = ImageOps.fit(bg, target_size, Image.Resampling.LANCZOS)
     bg = bg.filter(ImageFilter.GaussianBlur(radius=20))
-    
-    # Вставляем оригинал по центру
     img_copy = image.copy()
     img_copy.thumbnail(target_size, Image.Resampling.LANCZOS)
     x = (target_size[0] - img_copy.width) // 2
@@ -406,7 +403,6 @@ async def process_batch_action(callback: types.CallbackQuery):
 async def process_format_choice(callback: types.CallbackQuery):
     user_id = callback.from_user.id
     
-    # Если это пакетный ресайз
     if user_id in user_states and user_states[user_id].get("batch_action") == "resize":
         if callback.data == "format_900x1200": target_size = (900, 1200)
         elif callback.data == "format_1000x1000": target_size = (1000, 1000)
@@ -418,7 +414,6 @@ async def process_format_choice(callback: types.CallbackQuery):
         await callback.answer()
         return
 
-    # Одиночный ресайз
     state_msg_id = None
     for mid, st in user_states.get(user_id, {}).items():
         if isinstance(st, dict) and st.get("state") == "waiting_action": state_msg_id = mid; break
@@ -867,7 +862,7 @@ async def process_successful_payment(message: types.Message):
     await message.answer(f"✅ Успешная оплата! Начислено: {item}.")
     if ADMIN_ID != 0:
         try: await bot.send_message(ADMIN_ID, f"💰 **НОВАЯ ОПЛАТА!**\n\n👤 Пользователь: {first_name} (@{username})\n🆔 ID: `{user_id}`\n📦 Товар: {item}\n⭐ Сумма: {stars} звезд", parse_mode="Markdown")
-        except Exception: passи
+        except Exception: pass
 
 @dp.message()
 async def fallback(message: types.Message):
