@@ -158,9 +158,12 @@ def process_remove_bg(image: Image.Image) -> Image.Image:
     return final_image
 
 def process_resize(image: Image.Image, target_size: tuple) -> Image.Image:
+    # Создаем фон, растягивая и размывая
     bg = image.copy()
     bg = ImageOps.fit(bg, target_size, Image.Resampling.LANCZOS)
     bg = bg.filter(ImageFilter.GaussianBlur(radius=20))
+    
+    # Вставляем оригинал по центру
     img_copy = image.copy()
     img_copy.thumbnail(target_size, Image.Resampling.LANCZOS)
     x = (target_size[0] - img_copy.width) // 2
@@ -864,7 +867,7 @@ async def process_successful_payment(message: types.Message):
     await message.answer(f"✅ Успешная оплата! Начислено: {item}.")
     if ADMIN_ID != 0:
         try: await bot.send_message(ADMIN_ID, f"💰 **НОВАЯ ОПЛАТА!**\n\n👤 Пользователь: {first_name} (@{username})\n🆔 ID: `{user_id}`\n📦 Товар: {item}\n⭐ Сумма: {stars} звезд", parse_mode="Markdown")
-        except Exception: pass
+        except Exception: passи
 
 @dp.message()
 async def fallback(message: types.Message):
