@@ -18,7 +18,6 @@ from aiogram.exceptions import TelegramBadRequest
 from rembg import remove, new_session
 from PIL import Image, ImageFilter, ImageOps, ImageDraw, ImageFont, ImageEnhance
 
-# ---------- Конфигурация ----------
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
 DB_PATH = "cardmaster.db"
@@ -33,7 +32,6 @@ CPU_SEMAPHORE = asyncio.Semaphore(2)
 user_states = {}
 media_groups = {}
 
-# ---------- БД ----------
 def get_conn() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH)
     conn.execute("PRAGMA journal_mode=WAL")
@@ -116,7 +114,6 @@ def check_and_pay_referral(user_id: int):
             return ref_id
     return None
 
-# ---------- ВОДЯНОЙ ЗНАК ----------
 def add_watermark(image: Image.Image) -> Image.Image:
     try:
         img = image.copy().convert("RGBA")
@@ -143,7 +140,6 @@ def add_watermark(image: Image.Image) -> Image.Image:
         logger.error(f"Ошибка водяного знака: {e}")
         return image
 
-# ---------- СТАРЫЕ РАБОЧИЕ ФУНКЦИИ ОБРАБОТКИ ----------
 def process_remove_bg(image: Image.Image) -> Image.Image:
     session = new_session("isnet-general-use")
     output_image = remove(image, session=session)
@@ -157,8 +153,11 @@ def process_remove_bg(image: Image.Image) -> Image.Image:
     return final_image
 
 def process_resize(image: Image.Image, target_size: tuple) -> Image.Image:
-    # Создаем фон, обрезая и размывая
-    bg = ImageOps.fit(image.copy(), target_size, Image.Resampling.LANCZOS)
+    logger.info(f"DEBUG: process_resize вызвана с размером {target_size}")
+    
+    # Создаем размытый фон
+    bg = image.copy()
+    bg = ImageOps.fit(bg, target_size, Image.Resampling.LANCZOS)
     bg = bg.filter(ImageFilter.GaussianBlur(radius=20))
     
     # Вписываем оригинал по центру
@@ -166,8 +165,11 @@ def process_resize(image: Image.Image, target_size: tuple) -> Image.Image:
     img_copy.thumbnail(target_size, Image.Resampling.LANCZOS)
     x = (target_size[0] - img_copy.width) // 2
     y = (target_size[1] - img_copy.height) // 2
+    
     if img_copy.mode == 'RGBA': bg.paste(img_copy, (x, y), mask=img_copy.split()[3])
     else: bg.paste(img_copy, (x, y))
+    
+    logger.info(f"DEBUG: размытие применено для {target_size}")
     return bg
 
 def process_add_text(image: Image.Image, text: str, fill_color: tuple, bg_color: tuple, place: str, font_size: int) -> Image.Image:
@@ -253,7 +255,6 @@ def get_font_size(size_data: str) -> int:
     elif size_data == "size_large": return 120
     return 80
 
-# ---------- Клавиатуры ----------
 main_kb = ReplyKeyboardMarkup(
     keyboard=[
         [KeyboardButton(text="📸 Обработать фото")],
@@ -308,7 +309,6 @@ buy_menu_kb = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text="💳 Купить звезды (если нет на балансе)", url="https://t.me/PremiumBot")]
 ])
 
-# ---------- Очистка состояний ----------
 async def cleanup_states():
     while True:
         await asyncio.sleep(3600)
@@ -320,7 +320,6 @@ async def cleanup_states():
             if not user_states[uid]:
                 del user_states[uid]
 
-# ---------- ХЕНДЛЕРЫ ----------
 @dp.message(CommandStart())
 async def cmd_start(message: types.Message):
     args = message.text.split(maxsplit=1)
@@ -374,7 +373,6 @@ async def ask_photo(message: types.Message):
         await message.answer("❌ Закончились обработки. Купи в меню."); return
     await message.answer("Отправь мне фото товара.")
 
-# --- ПАКЕТНАЯ ОБРАБОТКА ---
 @dp.message(F.text == "📦 Пакетная обработка")
 async def ask_batch_photo(message: types.Message):
     (balance, _), _ = get_user(message.from_user.id)
@@ -403,7 +401,6 @@ async def process_batch_action(callback: types.CallbackQuery):
 async def process_format_choice(callback: types.CallbackQuery):
     user_id = callback.from_user.id
     
-    # Пакетный ресайз
     if user_id in user_states and user_states[user_id].get("batch_action") == "resize":
         if callback.data == "format_900x1200": target_size = (900, 1200)
         elif callback.data == "format_1000x1000": target_size = (1000, 1000)
@@ -415,7 +412,6 @@ async def process_format_choice(callback: types.CallbackQuery):
         await callback.answer()
         return
 
-    # Одиночный ресайз
     state_msg_id = None
     for mid, st in user_states.get(user_id, {}).items():
         if isinstance(st, dict) and st.get("state") == "waiting_action": state_msg_id = mid; break
@@ -523,7 +519,6 @@ async def process_media_group(user_id: int, media_group_id: str):
     for key in ["batch_action", "batch_photos", "batch_target_size"]:
         user_states[user_id].pop(key, None)
 
-# --- ОДИНОЧНАЯ ОБРАБОТКА ---
 @dp.message(F.photo)
 async def handle_photo(message: types.Message):
     user_id = message.from_user.id
@@ -612,14 +607,12 @@ async def action_add_text(callback: types.CallbackQuery):
 async def handle_text_input(message: types.Message):
     user_id = message.from_user.id
     
-    # Пакетный текст
     if user_id in user_states and "batch_photos" in user_states[user_id]:
         text = message.text
         user_states[user_id]["batch_text"] = text
         await message.answer(f"Текст «{text}» принят. Каким цветом его написать?", reply_markup=color_kb)
         return
 
-    # Одиночный текст
     state_msg_id = None
     for mid, st in user_states.get(user_id, {}).items():
         if isinstance(st, dict) and st.get("state") == "waiting_text": state_msg_id = mid; break
@@ -634,14 +627,12 @@ async def handle_text_input(message: types.Message):
 async def process_color_choice(callback: types.CallbackQuery):
     user_id = callback.from_user.id
     
-    # Пакетный текст
     if user_id in user_states and "batch_text" in user_states[user_id]:
         user_states[user_id]["batch_text_color"] = callback.data
         await callback.message.edit_text("📍 Выбери место для текста:", reply_markup=place_kb)
         await callback.answer()
         return
 
-    # Одиночный текст
     state_msg_id = None
     for mid, st in user_states.get(user_id, {}).items():
         if isinstance(st, dict) and st.get("state") == "waiting_color": state_msg_id = mid; break
@@ -655,14 +646,12 @@ async def process_color_choice(callback: types.CallbackQuery):
 async def process_place_choice(callback: types.CallbackQuery):
     user_id = callback.from_user.id
     
-    # Пакетный текст
     if user_id in user_states and "batch_text_color" in user_states[user_id]:
         user_states[user_id]["batch_text_place"] = callback.data
         await callback.message.edit_text("Выбери размер шрифта:", reply_markup=size_kb)
         await callback.answer()
         return
 
-    # Одиночный текст
     state_msg_id = None
     for mid, st in user_states.get(user_id, {}).items():
         if isinstance(st, dict) and st.get("state") == "waiting_place": state_msg_id = mid; break
@@ -676,7 +665,6 @@ async def process_place_choice(callback: types.CallbackQuery):
 async def process_size_choice(callback: types.CallbackQuery):
     user_id = callback.from_user.id
     
-    # Пакетный текст
     if user_id in user_states and "batch_text_place" in user_states[user_id]:
         photos = user_states[user_id].get("batch_photos", [])
         text = user_states[user_id].get("batch_text")
@@ -722,7 +710,6 @@ async def process_size_choice(callback: types.CallbackQuery):
         await callback.answer()
         return
 
-    # Одиночный текст
     state_msg_id = None
     for mid, st in user_states.get(user_id, {}).items():
         if isinstance(st, dict) and st.get("state") == "waiting_size": state_msg_id = mid; break
@@ -751,7 +738,6 @@ async def process_size_choice(callback: types.CallbackQuery):
         update_balance(user_id, 1); await callback.message.answer(f"⚠️ Ошибка: {str(e)[:100]}")
     await callback.answer()
 
-# ---------- АДМИНКА ----------
 @dp.message(Command("admin"))
 async def admin_panel(message: types.Message):
     if message.from_user.id != ADMIN_ID: return
@@ -836,7 +822,6 @@ async def admin_broadcast(message: types.Message):
         except: pass
     await message.answer(f"✅ Успешно: {success}/{len(users)}")
 
-# ---------- ОПЛАТА ----------
 @dp.callback_query(F.data.startswith("buy_"))
 async def process_buy(callback: types.CallbackQuery):
     payload = callback.data
@@ -871,7 +856,6 @@ async def fallback(message: types.Message):
     if message.text and not message.text.startswith("/"): await message.answer("Пожалуйста, используй кнопки меню ниже 👇", reply_markup=main_kb)
     else: await message.answer("Я умею работать только с картинками. Пожалуйста, отправь фото товара 📸", reply_markup=main_kb)
 
-# ---------- Запуск ----------
 async def main() -> None:
     with closing(get_conn()) as conn: pass
     await bot.delete_webhook(drop_pending_updates=True)
