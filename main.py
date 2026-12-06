@@ -158,15 +158,24 @@ def process_remove_bg(image: Image.Image) -> Image.Image:
     return final_image
 
 def process_resize(image: Image.Image, target_size: tuple) -> Image.Image:
+    # Упрощенная версия, которая 100% делает размытый фон
+    if image.mode == 'RGBA':
+        bg = Image.new('RGB', image.size, (255, 255, 255))
+        bg.paste(image, mask=image.split()[3])
+        image = bg
+    
+    # Создаем фон: растягиваем и размываем
     bg = image.copy()
     bg = ImageOps.fit(bg, target_size, Image.Resampling.LANCZOS)
-    bg = bg.filter(ImageFilter.GaussianBlur(radius=20))
+    bg = bg.filter(ImageFilter.GaussianBlur(radius=25))
+    
+    # Вписываем оригинал по центру
     img_copy = image.copy()
     img_copy.thumbnail(target_size, Image.Resampling.LANCZOS)
     x = (target_size[0] - img_copy.width) // 2
     y = (target_size[1] - img_copy.height) // 2
-    if img_copy.mode == 'RGBA': bg.paste(img_copy, (x, y), mask=img_copy.split()[3])
-    else: bg.paste(img_copy, (x, y))
+    bg.paste(img_copy, (x, y))
+    
     return bg
 
 def process_add_text(image: Image.Image, text: str, fill_color: tuple, bg_color: tuple, place: str, font_size: int) -> Image.Image:
@@ -496,6 +505,7 @@ async def process_media_group(user_id: int, media_group_id: str):
                     final_image = process_remove_bg(input_image)
             elif action == "resize":
                 target_size = user_states[user_id]["batch_target_size"]
+                logger.info(f"DEBUG: Пакетный ресайз. Размер: {target_size}")
                 final_image = process_resize(input_image, target_size)
             else:
                 final_image = input_image
